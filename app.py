@@ -1,11 +1,24 @@
 import os
-# CRITICAL: Prevent OpenMP runtime conflicts which cause Access Violation (0xc0000005) in arrow.dll on Windows.
+import sys
+import time
+import tempfile
+import sqlite3
+import requests
+import numpy as np
+import pandas as pd
+import soundfile as sf
+import scipy.signal as signal
+import scipy.io.wavfile as wavfile
+import streamlit as st
+import torch
+from pathlib import Path
+
+# Prevent OpenMP runtime conflicts which cause Access Violation (0xc0000005) in arrow.dll on Windows.
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 os.environ["ARROW_IO_THREADS"] = "1"
 os.environ["ARROW_ENABLE_THREAD_POOL"] = "0"
 
-# Reconfigure stdout/stderr for Indic text (₹ symbol etc.)
-import sys
+# Reconfigure stdout/stderr for Windows to prevent UnicodeEncodeError
 if sys.platform.startswith("win"):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -13,434 +26,533 @@ if sys.platform.startswith("win"):
     except Exception:
         pass
 
-# CRITICAL: FlagEmbedding must be imported at the absolute top on Windows to prevent DLL load order crashes.
-try:
-    import FlagEmbedding
-except ImportError:
-    pass
+# Resolve packages
+PROJECT_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
-import tempfile
-import time
-import numpy as np
-import streamlit as st
-import torch
-from streamlit_webrtc import WebRtcMode, webrtc_streamer
-from transformers import pipeline
-from huggingface_hub import login
-import soundfile as sf
-from pathlib import Path
+from indic_assistant.utils.config import Config
+from indic_assistant.utils.logger import logger
 
-# Optional: SpeechRecognition for simple microphone capture
-try:
-    import speech_recognition as sr
-    sr_enabled = True
-except Exception:
-    sr = None
-    sr_enabled = False
+# Set defaults to match the RBI RAG scope
+Config.RAG_ENABLED = True
 
 SUPPORTED_LANGUAGES = {
-    "hi": "Hindi",
-    "bn": "Bengali",
-    "ta": "Tamil",
-    "te": "Telugu",
-    "kn": "Kannada",
-    "mr": "Marathi",
-    "ml": "Malayalam",
-    "gu": "Gujarati",
-    "pa": "Punjabi",
+    "hi": "Hindi (हिन्दी)",
+    "ta": "Tamil (தமிழ்)",
+    "te": "Telugu (తెలుగు)",
+    "kn": "Kannada (ಕನ್ನಡ)",
+    "ml": "Malayalam (മലയാളം)",
+    "mr": "Marathi (मराठी)",
+    "gu": "Gujarati (ગુજરાતી)",
+    "bn": "Bengali (বাংলা)",
+    "pa": "Punjabi (ਪੰਜਾਬੀ)",
+    "en": "English"
 }
 
-ASR_MODEL = "openai/whisper-medium"
-TRANSLATION_SRC_TO_EN = {
-    "hi": "ai4bharat/indic-trans2-hi-en",
-    "bn": "ai4bharat/indic-trans2-bn-en",
-    "ta": "ai4bharat/indic-trans2-ta-en",
-    "te": "ai4bharat/indic-trans2-te-en",
-    "kn": "ai4bharat/indic-trans2-kn-en",
-    "mr": "ai4bharat/indic-trans2-mr-en",
-    "ml": "ai4bharat/indic-trans2-ml-en",
-    "gu": "ai4bharat/indic-trans2-gu-en",
-    "pa": "ai4bharat/indic-trans2-pa-en",
-}
-TRANSLATION_EN_TO_SRC = {
-    "hi": "ai4bharat/indic-trans2-en-hi",
-    "bn": "ai4bharat/indic-trans2-en-bn",
-    "ta": "ai4bharat/indic-trans2-en-ta",
-    "te": "ai4bharat/indic-trans2-en-te",
-    "kn": "ai4bharat/indic-trans2-en-kn",
-    "mr": "ai4bharat/indic-trans2-en-mr",
-    "ml": "ai4bharat/indic-trans2-en-ml",
-    "gu": "ai4bharat/indic-trans2-en-gu",
-    "pa": "ai4bharat/indic-trans2-en-pa",
-}
-TTS_MODEL = "ai4bharat/indic-parler-tts"
-
+# ---------------------------------------------------------------------------
+# Lazy Loaders (Cached for performance)
+# ---------------------------------------------------------------------------
+@st.cache_resource
+def get_translator():
+    from indic_assistant.translation.translator import Translator
+    return Translator()
 
 @st.cache_resource
-def get_asr_pipeline():
-    hf_token = st.secrets.get("HUGGINGFACE_TOKEN") or os.getenv("HUGGINGFACE_TOKEN")
-    if hf_token:
-        login(token=hf_token)
-    try:
-        return pipeline("automatic-speech-recognition", model=ASR_MODEL, chunk_length_s=30, device=0, torch_dtype=torch.float16)
-    except OSError as e:
-        if "private" in str(e).lower() or "token" in str(e).lower():
-            st.warning("Private model requires authentication. Please provide your Hugging Face token.")
-            hf_token = st.text_input("Hugging Face Token", type="password", key="hf_token_input")
-            if hf_token:
-                login(token=hf_token)
-                return pipeline("automatic-speech-recognition", model=ASR_MODEL, chunk_length_s=30, device=0, torch_dtype=torch.float16)
-        raise
-
+def get_stt_engine():
+    from indic_assistant.speech.stt import SpeechToText
+    return SpeechToText()
 
 @st.cache_resource
-def get_translation_pipeline(model_name: str):
-    return pipeline("translation", model=model_name, device=0, torch_dtype=torch.float16)
+def get_tts_engine():
+    from indic_assistant.tts.engine import TTSEngine
+    return TTSEngine()
 
+# ---------------------------------------------------------------------------
+# Audio Utilities
+# ---------------------------------------------------------------------------
+def load_audio_for_stt(uploaded_file) -> np.ndarray:
+    """Read uploaded audio and resample to 16000Hz float32 for Whisper."""
+    data, samplerate = sf.read(uploaded_file)
+    # Convert stereo to mono
+    if len(data.shape) > 1:
+        data = np.mean(data, axis=1)
+    # Resample if not 16kHz
+    if samplerate != 16000:
+        num_samples = int(len(data) * 16000 / samplerate)
+        data = signal.resample(data, num_samples)
+    return data.astype(np.float32)
 
-@st.cache_resource
-def get_tts_pipeline():
-    return pipeline("text-to-speech", model=TTS_MODEL, device=0, torch_dtype=torch.float16)
+def synthesize_audio_to_file(tts_engine, text: str, speaker_desc: str, output_path: str, language: str = "hi") -> bool:
+    """Run Parler-TTS and write audio array into a temporary WAV file."""
+    audio_chunks = []
+    def collect_callback(chunk):
+        audio_chunks.append(chunk)
+    
+    tts_engine.generate_streaming(text, speaker_desc, collect_callback, language=language)
+    
+    if audio_chunks:
+        full_audio = np.concatenate(audio_chunks)
+        # ParlerTTS standard sample rate is 44100Hz
+        wavfile.write(output_path, 44100, (full_audio * 32767).astype(np.int16))
+        return True
+    return False
 
-
-def transcribe_audio(audio_path: str) -> str:
-    start_time = time.time()
-    asr = get_asr_pipeline()
-    result = asr(audio_path)
-    text = result.get("text", "") if isinstance(result, dict) else str(result)
-    print(f"[ASR] Transcription took {time.time() - start_time:.2f} seconds")
-    return text
-
-
-def translate_text(text: str, model_name: str) -> str:
-    start_time = time.time()
-    translator = get_translation_pipeline(model_name)
-    outputs = translator(text, max_length=1024)
-    print(f"[Translation] Translation took {time.time() - start_time:.2f} seconds")
-    if isinstance(outputs, list) and outputs:
-        return outputs[0].get("translation_text", outputs[0].get("text", ""))
-    if isinstance(outputs, dict):
-        return outputs.get("translation_text", outputs.get("text", ""))
-    return str(outputs)
-
-
-def process_query_with_llm(english_text: str) -> str:
-    prompt = english_text.lower()
-    if "balance" in prompt or "balance" in english_text:
-        return "I can help you check your account balance. Please provide your account number or login details in the bank app to view the latest balance."
-    if "loan" in prompt or "interest" in prompt:
-        return "I can assist with information on loans and interest rates. What type of loan are you interested in?"
-    if "transaction" in prompt or "transfer" in prompt:
-        return "I can help you initiate a fund transfer. Please confirm the recipient and amount so I can guide you through the next steps."
-    return "I am here to help with your banking questions. Please tell me what you need help with, such as checking balance, viewing transactions, or loan details."
-
-
-def synthesize_speech(text: str, output_path: str) -> str:
-    start_time = time.time()
-    tts = get_tts_pipeline()
-    result = tts(text)
-    print(f"[TTS] Speech synthesis took {time.time() - start_time:.2f} seconds")
-    if isinstance(result, dict):
-        audio = result.get("audio")
-        sampling_rate = result.get("sampling_rate", 22050)
-    elif isinstance(result, list) and result:
-        audio = result[0].get("audio")
-        sampling_rate = result[0].get("sampling_rate", 22050)
-    else:
-        audio = result
-        sampling_rate = 22050
-
-    if isinstance(audio, bytes):
-        with open(output_path, "wb") as out_file:
-            out_file.write(audio)
-        return output_path
-
-    if hasattr(audio, "numpy"):
-        audio_array = audio.numpy()
-    else:
-        audio_array = audio
-
-    sf.write(output_path, audio_array, sampling_rate)
-    return output_path
-
-
-def add_history_entry(action: str, prompt: str, result: str, details: str = ""):
-    if "history" not in st.session_state:
-        st.session_state.history = []
-    st.session_state.history.append({
-        "time": int(time.time()),
-        "action": action,
-        "prompt": prompt,
-        "result": result,
-        "details": details,
-    })
-
-
-def save_audio_frames_to_wav(frames, output_path: str, sampling_rate: int = 48000) -> None:
-    if not frames:
-        raise ValueError("No audio frames received from microphone.")
-
-    audio_arrays = []
-    for frame in frames:
-        audio_data = frame.to_ndarray()
-        if audio_data.dtype != np.float32:
-            audio_data = audio_data.astype(np.float32)
-        if len(audio_data.shape) > 1:
-            audio_data = audio_data.squeeze()
-        audio_arrays.append(audio_data)
-
-    audio = np.concatenate(audio_arrays, axis=0)
-    audio = np.clip(audio, -1.0, 1.0)
+# ---------------------------------------------------------------------------
+# Database Utilities
+# ---------------------------------------------------------------------------
+def get_db_metrics():
+    """Retrieve aggregate statistics from the SQLite assistant database."""
+    db_path = Path("data/assistant.db")
+    if not db_path.exists():
+        return {"sessions": 0, "turns": 0, "avg_latency": 0.0, "refusals": 0}
     try:
-        sf.write(output_path, audio, sampling_rate)
-    except Exception as e:
-        import scipy.io.wavfile as wavfile
-        audio_int16 = np.int16(audio * 32767)
-        wavfile.write(output_path, sampling_rate, audio_int16)
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM sessions")
+            sessions = cursor.fetchone()[0] or 0
+            
+            cursor.execute("SELECT COUNT(*), AVG(latency_ms) FROM interactions")
+            turn_row = cursor.fetchone()
+            turns = turn_row[0] or 0
+            avg_latency = turn_row[1] or 0.0
+            
+            cursor.execute("SELECT COUNT(*) FROM interactions WHERE confidence < 0.4 AND confidence IS NOT NULL")
+            refusals = cursor.fetchone()[0] or 0
+            
+            return {
+                "sessions": sessions,
+                "turns": turns,
+                "avg_latency": avg_latency,
+                "refusals": refusals
+            }
+    except Exception:
+        return {"sessions": 0, "turns": 0, "avg_latency": 0.0, "refusals": 0}
 
-
-def capture_microphone_audio(ctx, duration_s: int = 5) -> str | None:
-    """Capture audio from microphone for a specified duration."""
-    if ctx.audio_receiver is None:
-        return None
-
-    frames = []
-    frame_count = 0
-    max_frames = int(duration_s * 50)
-
-    while frame_count < max_frames:
-        try:
-            received_frames = ctx.audio_receiver.get_frames(timeout=0.5)
-            if received_frames:
-                frames.extend(received_frames)
-                frame_count += len(received_frames)
-        except Exception:
-            continue
-
-    if not frames:
-        return None
-
-    output_path = os.path.join(tempfile.gettempdir(), f"bankassist_mic_{int(time.time())}.wav")
+def get_recent_interactions():
+    """Retrieve recent conversation logs from SQLite."""
+    db_path = Path("data/assistant.db")
+    if not db_path.exists():
+        return []
     try:
-        save_audio_frames_to_wav(frames, output_path)
-        return output_path
-    except Exception as e:
-        st.error(f"Failed to save audio: {e}")
-        return None
-
-
-def main():
-    st.set_page_config(page_title="BankAssist Voice Assistant", page_icon="💬", layout="centered")
-    st.title("BankAssist Multilingual Voice Assistant")
-    st.markdown(
-        "This prototype accepts Indian language audio, transcribes it, translates it into English, generates a banking response, back-translates the reply, and returns speech output."
-    )
-
-    source_language = st.selectbox("Select your language", options=list(SUPPORTED_LANGUAGES.keys()), format_func=lambda x: f"{SUPPORTED_LANGUAGES[x]} ({x})")
-    audio_input_method = st.radio(
-        "Audio input method",
-        ["Upload an existing file", "Record from microphone"],
-    )
-
-    # Initialize session_state defaults used by the audio UI
-    if "uploaded_audio_name" not in st.session_state:
-        st.session_state.uploaded_audio_name = ""
-    if "uploaded_audio_size" not in st.session_state:
-        st.session_state.uploaded_audio_size = 0
-    if "audio_transcription" not in st.session_state:
-        st.session_state.audio_transcription = ""
-    if "audio_source" not in st.session_state:
-        st.session_state.audio_source = ""
-    if "audio_bytes" not in st.session_state:
-        st.session_state.audio_bytes = None
-
-    audio_path = None
-
-    if audio_input_method == "Upload an existing file":
-        uploaded_file = st.file_uploader(
-            "Upload an audio file to transcribe",
-            type=["wav", "mp3", "m4a", "ogg", "flac", "aac"],
-        )
-        if uploaded_file is None:
-            if st.session_state.uploaded_audio_name:
-                st.session_state.uploaded_audio_name = ""
-                st.session_state.uploaded_audio_size = 0
-                st.session_state.audio_transcription = ""
-                st.session_state.audio_source = ""
-                st.session_state.audio_bytes = None
-                st.info("Audio upload cleared. Upload a new file to transcribe.")
-        else:
-            if (
-                uploaded_file.name != st.session_state.uploaded_audio_name
-                or uploaded_file.size != st.session_state.uploaded_audio_size
-                or st.session_state.audio_source != "upload"
-            ):
-                suffix = Path(uploaded_file.name).suffix or ".wav"
-                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_audio:
-                    temp_audio.write(uploaded_file.getbuffer())
-                    temp_audio_path = temp_audio.name
-
-                try:
-                    transcription = transcribe_audio(temp_audio_path)
-                    st.session_state.audio_transcription = transcription
-                    st.session_state.uploaded_audio_name = uploaded_file.name
-                    st.session_state.uploaded_audio_size = uploaded_file.size
-                    st.session_state.audio_source = "upload"
-                    st.session_state.audio_bytes = uploaded_file.getbuffer()
-                    st.success("Audio transcription complete. You can use the transcription as the prompt below.")
-                    add_history_entry(
-                        action="transcribe_audio",
-                        prompt=f"Uploaded audio file: {uploaded_file.name}",
-                        result=transcription,
-                        details="Audio file transcribed successfully.",
-                    )
-                except ValueError as exc:
-                    st.session_state.audio_transcription = ""
-                    st.warning(str(exc))
-                    add_history_entry(
-                        action="transcribe_audio",
-                        prompt=f"Uploaded audio file: {uploaded_file.name}",
-                        result="",
-                        details=str(exc),
-                    )
-                except Exception as exc:
-                    st.session_state.audio_transcription = ""
-                    st.error(f"Failed to transcribe audio: {exc}")
-                    add_history_entry(
-                        action="transcribe_audio",
-                        prompt=f"Uploaded audio file: {uploaded_file.name}",
-                        result="",
-                        details=str(exc),
-                    )
-                finally:
-                    if os.path.exists(temp_audio_path):
-                        try:
-                            os.remove(temp_audio_path)
-                        except OSError:
-                            pass
-    else:
-        if not sr_enabled:
-            st.warning(
-                "Microphone transcription requires the SpeechRecognition package. "
-                "Install it with `pip install SpeechRecognition` and reload the app."
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT session_id, timestamp, original_text, english_translation, llm_response, translated_response, confidence, latency_ms FROM interactions ORDER BY timestamp DESC LIMIT 20"
             )
-        else:
-            def clear_mic_audio():
-                st.session_state.audio_transcription = ""
-                st.session_state.audio_bytes = None
-                st.session_state.audio_source = ""
-                st.session_state.uploaded_audio_name = ""
-                st.session_state.uploaded_audio_size = 0
+            rows = cursor.fetchall()
+            return [dict(row) for row in rows]
+    except Exception:
+        return []
 
-            if st.button("Start microphone recording", key="start_mic_recording"):
-                clear_mic_audio()
-                recognizer = sr.Recognizer()
-                recognizer.dynamic_energy_threshold = True
-                recognizer.energy_threshold = 300
-                recognizer.pause_threshold = 0.5
-                recognizer.non_speaking_duration = 0.5
-                try:
-                    st.info("Preparing microphone. Please wait...")
-                    with sr.Microphone() as source:
-                        recognizer.adjust_for_ambient_noise(source, duration=1)
-                        st.info("Recording will begin in 1 second. Speak clearly after the prompt.")
-                        time.sleep(1)
-                        st.info("Recording now...")
-                        audio_data = recognizer.listen(source, timeout=5, phrase_time_limit=15)
-                    transcription = recognizer.recognize_google(audio_data)
-                    st.session_state.audio_transcription = transcription
-                    st.session_state.audio_source = "microphone"
-                    st.session_state.audio_bytes = audio_data.get_wav_data()
-                    st.success("Microphone recording transcribed successfully.")
-                    add_history_entry(
-                        action="transcribe_audio",
-                        prompt="Recorded from microphone",
-                        result=transcription,
-                        details="Microphone audio transcribed successfully.",
-                    )
-                except sr.WaitTimeoutError:
-                    st.warning("No microphone input detected within the timeout period.")
-                    add_history_entry(
-                        action="transcribe_audio",
-                        prompt="Recorded from microphone",
-                        result="",
-                        details="No audio detected within timeout.",
-                    )
-                except sr.UnknownValueError:
-                    st.warning("Could not understand the microphone audio. Please try again.")
-                    clear_mic_audio()
-                    add_history_entry(
-                        action="transcribe_audio",
-                        prompt="Recorded from microphone",
-                        result="",
-                        details="Speech not understood.",
-                    )
-                except Exception as exc:
-                    st.error(f"Failed to transcribe microphone audio: {exc}")
-                    clear_mic_audio()
-                    add_history_entry(
-                        action="transcribe_audio",
-                        prompt="Recorded from microphone",
-                        result="",
-                        details=str(exc),
-                    )
+def get_rbi_registry_documents():
+    """Fetch RBI registered documents excluding UBI links."""
+    db_path = Path("data/registry.db")
+    if not db_path.exists():
+        return []
+    try:
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT doc_id, title, category, source_url, page_count, chunk_count FROM documents WHERE source_url NOT LIKE '%unionbankofindia%' ORDER BY category, title"
+            )
+            return cursor.fetchall()
+    except Exception:
+        return []
 
-            if st.session_state.audio_source == "microphone" and st.session_state.audio_bytes:
-                st.write("### Microphone recording playback")
-                st.audio(st.session_state.audio_bytes, format="audio/wav")
+# ---------------------------------------------------------------------------
+# Streamlit Dashboard UI
+# ---------------------------------------------------------------------------
+def main():
+    st.set_page_config(
+        page_title="RBI BankAssist — Multilingual Voice & RAG Dashboard",
+        page_icon="🏦",
+        layout="wide",
+        initial_sidebar_state="expanded"
+    )
 
+    # Sleek CSS styling for premium look
+    st.markdown(
+        """
+        <style>
+        .stApp {
+            background-color: #0F172A;
+            color: #F1F5F9;
+        }
+        h1, h2, h3 {
+            color: #F8FAFC !important;
+            font-weight: 700 !important;
+        }
+        .metric-card {
+            background: rgba(30, 41, 59, 0.7);
+            padding: 1.25rem;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            text-align: center;
+            margin-bottom: 1rem;
+        }
+        .metric-value {
+            font-size: 1.8rem;
+            font-weight: 800;
+            color: #38BDF8;
+        }
+        .metric-label {
+            font-size: 0.8rem;
+            color: #94A3B8;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .source-card {
+            background: rgba(15, 23, 42, 0.6);
+            padding: 1rem;
+            border-radius: 8px;
+            border-left: 4px solid #38BDF8;
+            margin-bottom: 0.75rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.05);
+            border-right: 1px solid rgba(255, 255, 255, 0.05);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True
+    )
 
-    # Determine transcript source: prefer session_state transcription (mic or upload),
-    # otherwise fall back to ASR on an uploaded file path.
-    transcript = ""
-    if st.session_state.get("audio_transcription"):
-        transcript = st.session_state.audio_transcription
-        st.subheader("Step 1: ASR Transcript")
-        st.text_area("Transcript", transcript, height=120)
-    elif audio_path is not None:
-        st.subheader("Step 1: ASR Transcript")
-        transcript = transcribe_audio(audio_path)
-        st.text_area("Transcript", transcript, height=120)
-    else:
-        transcript = ""
+    st.title("🏦 RBI BankAssist")
+    st.subheader("Multilingual Conversational RAG & Speech Dashboard")
+    st.write(
+        "A premium diagnostics and interactive portal query-answering system. "
+        "All data and answers are strictly restricted to Reserve Bank of India (RBI) regulations and policies."
+    )
 
-    if transcript:
-        st.subheader("Step 2: Translate to English")
-        src_to_en_model = TRANSLATION_SRC_TO_EN.get(source_language)
-        if src_to_en_model is None:
-            st.error(f"Translation model not configured for {source_language}.")
-            return
-        english_query = translate_text(transcript, src_to_en_model)
-        st.text_area("English Query", english_query, height=120)
+    # State variables
+    if "session_id" not in st.session_state:
+        import uuid
+        st.session_state.session_id = f"sess_{uuid.uuid4().hex[:8]}"
+    if "user_id" not in st.session_state:
+        st.session_state.user_id = "voice_customer_101"
+    if "chat_history" not in st.session_state:
+        st.session_state.chat_history = []
 
-        st.subheader("Step 3: Process Query")
-        english_response = process_query_with_llm(english_query)
-        st.text_area("English Response", english_response, height=120)
-
-        st.subheader("Step 4: Translate Response Back")
-        en_to_src_model = TRANSLATION_EN_TO_SRC.get(source_language)
-        if en_to_src_model is None:
-            st.error(f"Back-translation model not configured for {source_language}.")
-            return
-        back_translated = translate_text(english_response, en_to_src_model)
-        st.text_area("Response in Your Language", back_translated, height=120)
-
-        st.subheader("Step 5: Generate Speech")
-        audio_path = os.path.join(tempfile.gettempdir(), f"bankassist_response_{source_language}.wav")
+    # ---------------------------------------------------------------------------
+    # Sidebar Configurations
+    # ---------------------------------------------------------------------------
+    with st.sidebar:
+        st.image(
+            "https://img.icons8.com/color/120/000000/museum.png",
+            width=70
+        )
+        st.title("Settings")
+        
+        st.subheader("Language Settings")
+        src_lang = st.selectbox(
+            "Speech/Input Language",
+            options=list(SUPPORTED_LANGUAGES.keys()),
+            format_func=lambda x: f"{SUPPORTED_LANGUAGES[x]} ({x})",
+            index=0 # Default Hindi
+        )
+        
+        st.subheader("TTS Voice Configuration")
+        speaker_name = st.selectbox(
+            "Voice Speaker",
+            options=["Rohit", "Madhur", "Aditi", "Karan", "Sushma"],
+            index=0
+        )
+        
+        st.subheader("RAG Connection Settings")
+        rag_api_url = st.text_input("RAG API Endpoint", value="http://localhost:8000/api/v1")
+        
+        # Verify connection
+        is_healthy = False
         try:
-            synthesize_speech(back_translated, audio_path)
-            with open(audio_path, "rb") as audio_file:
-                audio_bytes = audio_file.read()
-            st.audio(audio_bytes, format="audio/wav")
-            st.success("Speech output generated successfully.")
-        except Exception as error:
-            st.error(f"TTS generation failed: {error}")
+            health_response = requests.get(f"{rag_api_url}/health", timeout=3)
+            if health_response.status_code == 200:
+                is_healthy = True
+        except Exception:
+            pass
 
-        st.caption("Note: This prototype uses model-based offline components and a placeholder LLM response engine. Qwen integration can be added later.")
+        if is_healthy:
+            st.success("🟢 RAG API: Connected")
+        else:
+            st.error("🔴 RAG API: Disconnected")
+            st.caption("Please start the backend server in your terminal: `venv_py312\\Scripts\\python.exe main.py` or check ports.")
+            
+        st.markdown("---")
+        st.subheader("Active Session")
+        st.text_input("Session ID", value=st.session_state.session_id, disabled=True)
+        
+        # End Session summary trigger
+        if st.button("🏁 End Session & Save Summary", use_container_width=True):
+            if is_healthy:
+                with st.spinner("Generating exit summary..."):
+                    try:
+                        close_res = requests.post(f"{rag_api_url}/session/{st.session_state.session_id}/close", timeout=90)
+                        if close_res.status_code == 200:
+                            summary_text = close_res.json().get("summary", "No summary generated.")
+                            st.success("Session closed successfully!")
+                            st.info(summary_text)
+                            
+                            # Rotate session
+                            import uuid
+                            st.session_state.session_id = f"sess_{uuid.uuid4().hex[:8]}"
+                            st.session_state.chat_history.clear()
+                            st.rerun()
+                        else:
+                            st.error(f"Failed to close session: {close_res.text}")
+                    except Exception as e:
+                        st.error(f"API Connection error during close: {e}")
+            else:
+                st.warning("FastAPI Server disconnected. Summary cannot be compiled via API.")
 
-    else:
-        st.info("Upload or record audio to begin the pipeline.")
+    # ---------------------------------------------------------------------------
+    # Main Tabs
+    # ---------------------------------------------------------------------------
+    tab_chat, tab_analytics, tab_documents = st.tabs([
+        "💬 Interactive Assistant",
+        "📊 Logs & Analytics",
+        "📂 RBI Document Registry"
+    ])
 
+    # ---------------------------------------------------------------------------
+    # Tab 1: Interactive Assistant
+    # ---------------------------------------------------------------------------
+    with tab_chat:
+        st.header("Ask RBI Policy Questions")
+        st.write(
+            "Select an input method below. Your voice inputs will be transcribed, translated, "
+            "searched against RBI circulars, verified by hallucination guards, and spoken back."
+        )
 
-if __name__ == "__main__":
+        input_type = st.radio("Choose Input Method", ["Text Input", "Voice File Upload"], horizontal=True)
+        query_submitted = False
+        user_input_text = ""
+        voice_audio_file = None
+
+        if input_type == "Text Input":
+            user_input_text = st.text_input(
+                f"Type your question in {SUPPORTED_LANGUAGES[src_lang]} (or English)",
+                placeholder=f"e.g. What is the housing loan limit for Cooperative Banks?"
+            )
+            if st.button("Submit Question", use_container_width=True):
+                if user_input_text.strip():
+                    query_submitted = True
+
+        else:
+            voice_audio_file = st.file_uploader("Upload an Audio file (.wav or .mp3)", type=["wav", "mp3"])
+            if voice_audio_file is not None:
+                st.audio(voice_audio_file, format="audio/wav")
+                if st.button("Process Speech File", use_container_width=True):
+                    query_submitted = True
+
+        if query_submitted:
+            with st.spinner("Processing through the multilingual speech/RAG pipeline..."):
+                t_start = time.time()
+                
+                # Setup models
+                translator = get_translator()
+                stt_engine = get_stt_engine()
+                tts_engine = get_tts_engine()
+
+                raw_transcription = ""
+                english_query = ""
+                
+                # 1. Transcribe (if audio)
+                if input_type == "Voice File Upload" and voice_audio_file:
+                    try:
+                        audio_data = load_audio_for_stt(voice_audio_file)
+                        raw_transcription = stt_engine.transcribe(audio_data, src_lang)
+                        st.info(f"🎙️ **ASR Transcribed Text:** {raw_transcription}")
+                    except Exception as e:
+                        st.error(f"STT Transcription failed: {e}")
+                        return
+                else:
+                    raw_transcription = user_input_text
+
+                # 2. Translate to English
+                try:
+                    english_query = translator.translate_to_english(raw_transcription, src_lang)
+                    st.info(f"🔠 **English Translation:** {english_query}")
+                except Exception as e:
+                    st.warning(f"Translation to English failed: {e}")
+                    english_query = raw_transcription
+
+                # 3. Query RAG API (hitting the server)
+                rag_response = ""
+                confidence = 0.0
+                confidence_label = "UNKNOWN"
+                citations = []
+                latency = 0.0
+                
+                if is_healthy:
+                    try:
+                        payload = {
+                            "session_id": st.session_state.session_id,
+                            "user_id": st.session_state.user_id,
+                            "message": english_query,
+                            "stream": False
+                        }
+                        response = requests.post(f"{rag_api_url}/chat", json=payload, timeout=180)
+                        if response.status_code == 200:
+                            data = response.json()
+                            rag_response = data.get("answer", "")
+                            confidence = data.get("confidence", 0.0)
+                            confidence_label = data.get("confidence_label", "UNKNOWN")
+                            citations = data.get("citations", [])
+                            latency = data.get("latency_ms", 0.0)
+                        else:
+                            st.error(f"RAG API Error: {response.text}")
+                            rag_response = "I'm sorry, I encountered an error connecting to the RBI database."
+                    except Exception as e:
+                        st.error(f"Failed to query RAG API: {e}")
+                        rag_response = "I'm sorry, I was unable to reach the banking service."
+                else:
+                    st.warning("⚠️ RAG API Server is not running. Falling back to local offline mock LLM client.")
+                    # Mock response for offline test
+                    rag_response = "The RAG pipeline is offline. Please make sure the FastAPI server is running on port 8000."
+                    confidence = 0.0
+
+                st.subheader("Step 3: RAG Core Response (English)")
+                st.write(rag_response)
+
+                # Show citations
+                if citations:
+                    with st.expander("📚 Chunks Retrieved & Cited (Strictly RBI Documents)"):
+                        for idx, src in enumerate(citations, 1):
+                            st.markdown(
+                                f"<div class='source-card'>"
+                                f"<strong>[{idx}] {src['doc_title']}</strong> (Page {src['page']} | Section: {src['section']})<br/>"
+                                f"<span style='color:#38BDF8;'>Document Link: <a href='{src['url']}' target='_blank'>{src['url']}</a></span>"
+                                f"</div>",
+                                unsafe_allow_html=True,
+                            )
+
+                # Show safety confidence score
+                st.metric(
+                    "Safety Grounding Confidence",
+                    f"{confidence:.2f}",
+                    delta=confidence_label,
+                    delta_color="normal" if confidence >= 0.4 else "inverse"
+                )
+
+                # 4. Translate Response back to selected language
+                translated_response = ""
+                try:
+                    translated_response = translator.translate_from_english(rag_response, src_lang)
+                    st.subheader(f"Step 4: Response in {SUPPORTED_LANGUAGES[src_lang]}")
+                    st.write(translated_response)
+                except Exception as e:
+                    st.warning(f"Translation back failed: {e}")
+                    translated_response = rag_response
+
+                # 5. Synthesize voice audio
+                st.subheader("Step 5: Voice Playback")
+                with st.spinner("Synthesizing speech response..."):
+                    try:
+                        temp_dir = tempfile.gettempdir()
+                        audio_out_path = os.path.join(temp_dir, f"rbi_response_{st.session_state.session_id}.wav")
+                        
+                        SPEAKER_DESCRIPTIONS = {
+                            "Rohit": "A male speaker speaks at a moderate pace with a clear, monotone tone. The recording is very high quality with no background noise.",
+                            "Madhur": "A male speaker with a low-pitched, calm voice speaks naturally. The recording is very high quality with no background noise.",
+                            "Aditi": "A female speaker speaks naturally in a calm, moderate-pitched voice. The recording is very high quality with no background noise.",
+                            "Karan": "Karan's high-pitched, engaging voice is captured in a clear, close-sounding recording. His slightly slower delivery conveys a positive tone.",
+                            "Sushma": "A female speaker with a soft, warm voice speaks at a slow pace. The recording is very close with no background noise."
+                        }
+                        speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
+                        
+                        success = synthesize_audio_to_file(tts_engine, translated_response, speaker_desc, audio_out_path, language=src_lang)
+                        if success:
+                            with open(audio_out_path, "rb") as f:
+                                audio_bytes = f.read()
+                            st.audio(audio_bytes, format="audio/wav")
+                            st.success("Voice response synthesized successfully!")
+                        else:
+                            st.error("Failed to synthesize speech.")
+                    except Exception as e:
+                        st.error(f"Speech synthesis error: {e}")
+
+                # Save turn to local Streamlit session state chat history
+                st.session_state.chat_history.append({
+                    "query": raw_transcription,
+                    "eng_query": english_query,
+                    "answer": translated_response,
+                    "confidence": confidence,
+                    "latency": latency
+                })
+
+    # ---------------------------------------------------------------------------
+    # Tab 2: Logs & Analytics
+    # ---------------------------------------------------------------------------
+    with tab_analytics:
+        st.header("Dialogue logs & Analytics Database")
+        
+        # Get metrics
+        metrics = get_db_metrics()
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.markdown(
+                f"<div class='metric-card'>"
+                f"<div class='metric-value'>{metrics['sessions']}</div>"
+                f"<div class='metric-label'>Total Sessions</div>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
+        with col2:
+            st.markdown(
+                f"<div class='metric-card'>"
+                f"<div class='metric-value'>{metrics['turns']}</div>"
+                f"<div class='metric-label'>Dialogue Turns</div>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
+        with col3:
+            st.markdown(
+                f"<div class='metric-card'>"
+                f"<div class='metric-value'>{metrics['avg_latency']:.1f} ms</div>"
+                f"<div class='metric-label'>Avg RAG Latency</div>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
+        with col4:
+            st.markdown(
+                f"<div class='metric-card'>"
+                f"<div class='metric-value'>{metrics['refusals']}</div>"
+                f"<div class='metric-label'>Safety Refusals</div>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
+
+        # Recent conversation logs list
+        st.subheader("Incremental Interaction Database Logs")
+        logs = get_recent_interactions()
+        if logs:
+            df = pd.DataFrame(logs)
+            df.columns = [
+                "Session ID", "Timestamp", "User Text", "English Translation",
+                "English Answer", "Translated Answer", "Confidence", "Latency (ms)"
+            ]
+            st.dataframe(df, use_container_width=True)
+        else:
+            st.info("No logs currently recorded in assistant.db.")
+
+    # ---------------------------------------------------------------------------
+    # Tab 3: RBI Document Registry
+    # ---------------------------------------------------------------------------
+    with tab_documents:
+        st.header("RBI Policy Document Index Explorer")
+        st.write(
+            "Explore the document policies currently parsed, chunked, and vectorized "
+            "in the RAG registry. (Note: Union Bank of India documents are strictly excluded from searches)."
+        )
+        
+        docs = get_rbi_registry_documents()
+        if docs:
+            df_docs = pd.DataFrame(docs, columns=[
+                "Document ID", "Title", "Category", "Official URL", "Page Count", "Vector Chunks"
+            ])
+            st.dataframe(df_docs, use_container_width=True)
+        else:
+            st.info("No documents currently indexed in registry.db.")
+
+if __name__ == '__main__':
     main()

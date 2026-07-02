@@ -108,7 +108,15 @@ class HybridRetriever:
                 logger.debug("bm25_disabled_using_dense_only")
                 fused = dense_results
 
-            final = fused[:final_k]
+            # Filter out Union Bank of India chunks to strictly focus on RBI data
+            filtered_fused = []
+            for chunk, score in fused:
+                source_url = chunk.source_url or ""
+                if "unionbankofindia" in source_url.lower():
+                    continue
+                filtered_fused.append((chunk, score))
+
+            final = filtered_fused[:final_k]
 
             logger.info(
                 "hybrid_retrieval_complete",
