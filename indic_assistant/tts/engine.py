@@ -177,7 +177,7 @@ class TTSEngine:
         text = re.sub(r'\s+', ' ', text).strip()
         return text
 
-    def chunk_text(self, text: str, chunk_size: int = 25) -> list[str]:
+    def chunk_text(self, text: str, chunk_size: int = 35) -> list[str]:
         """Splits text into sentences, then subdivides any sentence exceeding chunk_size words."""
         sentences = nltk.sent_tokenize(text)
         chunks = []
@@ -221,6 +221,7 @@ class TTSEngine:
                         prompt_input_ids=prompt_inputs.input_ids,
                         prompt_attention_mask=prompt_inputs.attention_mask,
                         do_sample=True,
+                        temperature=0.6,
                         return_dict_in_generate=True,
                     )
                 

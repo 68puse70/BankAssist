@@ -404,11 +404,11 @@ def main():
                         audio_out_path = os.path.join(temp_dir, f"rbi_response_{st.session_state.session_id}.wav")
 
                         SPEAKER_DESCRIPTIONS = {
-                            "Rohit": "A male speaker speaks at a faster pace than normal with a clear, monotone tone. The recording is very high quality with no background noise.",
-                            "Madhur": "A male speaker with a low-pitched, calm voice speaks at a slightly faster pace than normal. The recording is very high quality with no background noise.",
-                            "Aditi": "A female speaker speaks at a faster pace than normal in a calm, moderate-pitched voice. The recording is very high quality with no background noise.",
-                            "Karan": "Karan's high-pitched, engaging voice is captured in a clear, close-sounding recording. His delivery is slightly faster than normal and conveys a positive tone.",
-                            "Sushma": "A female speaker with a soft, warm voice speaks at a slightly faster pace than normal. The recording is very close with no background noise.",
+                            "Rohit": "Rohit speaks Hindi at a moderate pace with a clear Indian accent and monotone tone. The recording is very high quality with no background noise.",
+                            "Madhur": "Madhur is a male speaker with a low-pitched, calm voice who speaks Hindi at a normal pace with a clear Indian accent. The recording is very high quality with no background noise.",
+                            "Aditi": "Aditi speaks Hindi at a normal pace in a calm, moderate-pitched voice with a clear Indian accent. The recording is very high quality with no background noise.",
+                            "Karan": "Karan speaks Hindi with a clear Indian accent in an engaging, high-pitched voice at a slightly faster pace than normal. The recording is very high quality with no background noise.",
+                            "Sushma": "Sushma speaks Hindi with a clear Indian accent in a soft, warm voice at a slightly faster pace than normal. The recording is very close with no background noise.",
                         }
                         speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
 
