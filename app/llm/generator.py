@@ -144,6 +144,10 @@ class AnswerGenerator:
         # Extract citations from answer
         citations = self._extract_citations(answer, retrieval_result)
 
+        # Fallback: inject citations if the LLM forgot them
+        if not citations and len(answer) > 100:
+            answer, citations = self._inject_citations(answer, retrieval_result)
+
         total_ms = round((time.perf_counter() - start) * 1000, 1)
 
         logger.info(
@@ -246,7 +250,7 @@ class AnswerGenerator:
             prompt = build_evidence_extraction_prompt(context, query)
             evidence = self._llm.generate_text(
                 prompt=prompt,
-                max_new_tokens=256,
+                max_new_tokens=self.settings.llm_max_new_tokens,
                 temperature=0.05,
                 do_sample=False,
             )
@@ -312,3 +316,82 @@ class AnswerGenerator:
                 ))
 
         return citations
+
+    def _inject_citations(
+        self,
+        answer: str,
+        retrieval_result: RetrievalResult,
+    ) -> tuple[str, list[Citation]]:
+        """
+        Fallback: inject [Source N] citations into the answer by matching
+        sentences to chunks via word overlap. Runs when the LLM forgot to cite.
+        Returns (modified_answer, list_of_citations).
+        """
+        if not retrieval_result.chunks:
+            return answer, []
+
+        chunk_texts_lower = [chunk.text.lower() for chunk in retrieval_result.chunks]
+
+        # Split answer into sentences
+        sentences = re.split(r'(?<=[.!?])\s+', answer)
+        chunk_sentences: dict[int, list[str]] = {}
+
+        for sentence in sentences:
+            if not sentence.strip():
+                continue
+            sentence_lower = sentence.lower()
+            sentence_words = set(re.findall(r'\b[a-z0-9₹%.,/]+\b', sentence_lower))
+            if len(sentence_words) < 4:
+                continue
+
+            best_chunk_idx = -1
+            best_overlap = 0.0
+            for idx, chunk_text in enumerate(chunk_texts_lower):
+                chunk_words = set(re.findall(r'\b[a-z0-9₹%.,/]+\b', chunk_text))
+                overlap = len(sentence_words & chunk_words) / max(len(sentence_words), 1)
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    best_chunk_idx = idx
+
+            if best_overlap >= 0.35 and best_chunk_idx >= 0:
+                chunk_sentences.setdefault(best_chunk_idx, []).append(sentence)
+
+        if not chunk_sentences:
+            logger.debug("citation_injection_no_matches")
+            return answer, []
+
+        # Inject [Source N] after the first sentence that matched each chunk
+        cited_indices: set[int] = set()
+        pending_sents = {idx: list(sents) for idx, sents in chunk_sentences.items()}
+        injected_parts = []
+        for sent in sentences:
+            injected_parts.append(sent)
+            sent_stripped = sent.strip().lower()
+            for chunk_idx, sents in pending_sents.items():
+                if sents and sent_stripped == sents[0].strip().lower():
+                    injected_parts.append(f" [Source {chunk_idx + 1}]")
+                    cited_indices.add(chunk_idx)
+                    sents.pop(0)
+                    break
+
+        modified_answer = " ".join(injected_parts)
+
+        citations = []
+        for idx in sorted(cited_indices):
+            chunk = retrieval_result.chunks[idx]
+            citations.append(Citation(
+                source_number=idx + 1,
+                doc_title=chunk.doc_title,
+                section_path=chunk.section_path,
+                page_number=chunk.page_number,
+                doc_category=chunk.doc_category,
+                source_url=chunk.source_url,
+                chunk_id=chunk.chunk_id,
+            ))
+
+        logger.info(
+            "citation_injection_fallback",
+            citations_injected=len(citations),
+            chunks_matched=len(chunk_sentences),
+        )
+        return modified_answer, citations

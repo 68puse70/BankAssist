@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 import tempfile
@@ -83,14 +84,36 @@ def load_audio_for_stt(uploaded_file) -> np.ndarray:
         data = signal.resample(data, num_samples)
     return data.astype(np.float32)
 
+def strip_markdown(text: str) -> str:
+    text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
+    text = re.sub(r'__(.+?)__', r'\1', text)
+    text = re.sub(r'(?<!\*)\*(?!\*)(.+?)\*(?!\*)', r'\1', text)
+    text = re.sub(r'(?<!_)_(?!_)(.+?)_(?!_)', r'\1', text)
+    text = re.sub(r'~~(.+?)~~', r'\1', text)
+    text = re.sub(r'`(.+?)`', r'\1', text)
+    text = re.sub(r'```[\s\S]*?```', '', text)
+    text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
+    text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', r'\1', text)
+    text = re.sub(r'^#{1,6}\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^>\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^[-*+]\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^\d+\.\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^---+$', '', text, flags=re.MULTILINE)
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
 def synthesize_audio_to_file(tts_engine, text: str, speaker_desc: str, output_path: str, language: str = "hi") -> bool:
     audio_chunks = []
     def collect_callback(chunk):
         audio_chunks.append(chunk)
-    tts_engine.generate_streaming(text, speaker_desc, collect_callback, language=language)
+    tts_engine.generate_streaming(text, speaker_desc, collect_callback)
     if audio_chunks:
         full_audio = np.concatenate(audio_chunks)
-        wavfile.write(output_path, 44100, (full_audio * 32767).astype(np.int16))
+        if np.issubdtype(full_audio.dtype, np.floating):
+            max_val = np.max(np.abs(full_audio))
+            if max_val > 0:
+                full_audio = (full_audio / max_val) * 32767
+        wavfile.write(output_path, tts_engine.sampling_rate, full_audio.astype(np.int16))
         return True
     return False
 
@@ -219,15 +242,7 @@ def main():
         )
 
         st.subheader("TTS Backend")
-        tts_mode = "IndicParler-TTS (local GPU)"
-        if Config.TTS_MODE == "remote":
-            if Config.TTS_REMOTE_URL:
-                tts_mode = f"Remote GPU ({Config.TTS_REMOTE_URL})"
-            else:
-                tts_mode = "Remote TTS (configure TTS_REMOTE_URL in .env)"
-        st.info(tts_mode)
-        if Config.TTS_MODE == "remote" and not Config.TTS_REMOTE_URL:
-            st.warning("TTS_REMOTE_URL is not set in .env")
+        st.info("IndicParler-TTS (local GPU)")
 
         st.subheader("TTS Voice Configuration")
         speaker_name = st.selectbox(
@@ -372,7 +387,8 @@ def main():
                 # 4. Translate back
                 translated_response = ""
                 try:
-                    translated_response = translator.translate_from_english(rag_response, src_lang)
+                    clean_rag_response = strip_markdown(rag_response)
+                    translated_response = translator.translate_from_english(clean_rag_response, src_lang)
                     st.subheader(f"Response in {SUPPORTED_LANGUAGES[src_lang]}")
                     st.write(translated_response)
                 except Exception as e:
@@ -388,11 +404,11 @@ def main():
                         audio_out_path = os.path.join(temp_dir, f"rbi_response_{st.session_state.session_id}.wav")
 
                         SPEAKER_DESCRIPTIONS = {
-                            "Rohit": "A male speaker speaks at a moderate pace with a clear, monotone tone. The recording is very high quality with no background noise.",
-                            "Madhur": "A male speaker with a low-pitched, calm voice speaks naturally. The recording is very high quality with no background noise.",
-                            "Aditi": "A female speaker speaks naturally in a calm, moderate-pitched voice. The recording is very high quality with no background noise.",
-                            "Karan": "Karan's high-pitched, engaging voice is captured in a clear, close-sounding recording. His slightly slower delivery conveys a positive tone.",
-                            "Sushma": "A female speaker with a soft, warm voice speaks at a slow pace. The recording is very close with no background noise.",
+                            "Rohit": "A male speaker speaks at a faster pace than normal with a clear, monotone tone. The recording is very high quality with no background noise.",
+                            "Madhur": "A male speaker with a low-pitched, calm voice speaks at a slightly faster pace than normal. The recording is very high quality with no background noise.",
+                            "Aditi": "A female speaker speaks at a faster pace than normal in a calm, moderate-pitched voice. The recording is very high quality with no background noise.",
+                            "Karan": "Karan's high-pitched, engaging voice is captured in a clear, close-sounding recording. His delivery is slightly faster than normal and conveys a positive tone.",
+                            "Sushma": "A female speaker with a soft, warm voice speaks at a slightly faster pace than normal. The recording is very close with no background noise.",
                         }
                         speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
 

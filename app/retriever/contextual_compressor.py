@@ -99,12 +99,22 @@ class ContextualCompressor:
 
         compressed = [candidates[i] for i in kept_indices]
 
+        removed = original_count - len(compressed)
         logger.info(
             "contextual_compression_complete",
             original_count=original_count,
             compressed_count=len(compressed),
-            duplicates_removed=original_count - len(compressed),
+            duplicates_removed=removed,
             similarity_threshold=sim_threshold,
         )
+
+        if original_count > 1 and removed >= original_count * 0.5:
+            logger.warning(
+                "contextual_compression_high_dedup_rate",
+                original_count=original_count,
+                compressed_count=len(compressed),
+                duplicates_removed=removed,
+                threshold=sim_threshold,
+            )
 
         return compressed

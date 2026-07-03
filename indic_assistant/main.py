@@ -1,3 +1,4 @@
+import re
 import time
 import uuid
 import sys
@@ -27,13 +28,31 @@ from indic_assistant.tts.factory import get_tts_engine
 from indic_assistant.memory.manager import MemoryManager
 from indic_assistant.storage.db import DatabaseManager
 
+def strip_markdown(text: str) -> str:
+    text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
+    text = re.sub(r'__(.+?)__', r'\1', text)
+    text = re.sub(r'(?<!\*)\*(?!\*)(.+?)\*(?!\*)', r'\1', text)
+    text = re.sub(r'(?<!_)_(?!_)(.+?)_(?!_)', r'\1', text)
+    text = re.sub(r'~~(.+?)~~', r'\1', text)
+    text = re.sub(r'`(.+?)`', r'\1', text)
+    text = re.sub(r'```[\s\S]*?```', '', text)
+    text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
+    text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', r'\1', text)
+    text = re.sub(r'^#{1,6}\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^>\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^[-*+]\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^\d+\.\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^---+$', '', text, flags=re.MULTILINE)
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
 # Mapping of speaker names to optimal descriptive prompts
 SPEAKER_DESCRIPTIONS = {
-    "Rohit": "A male speaker speaks at a moderate pace with a clear, monotone tone. The recording is very high quality with no background noise.",
-    "Madhur": "A male speaker with a low-pitched, calm voice speaks naturally. The recording is very high quality with no background noise.",
-    "Aditi": "A female speaker speaks naturally in a calm, moderate-pitched voice. The recording is very high quality with no background noise.",
-    "Karan": "Karan's high-pitched, engaging voice is captured in a clear, close-sounding recording. His slightly slower delivery conveys a positive tone.",
-    "Sushma": "A female speaker with a soft, warm voice speaks at a slow pace. The recording is very close with no background noise."
+    "Rohit": "A male speaker speaks at a faster pace than normal with a clear, monotone tone. The recording is very high quality with no background noise.",
+    "Madhur": "A male speaker with a low-pitched, calm voice speaks at a slightly faster pace than normal. The recording is very high quality with no background noise.",
+    "Aditi": "A female speaker speaks at a faster pace than normal in a calm, moderate-pitched voice. The recording is very high quality with no background noise.",
+    "Karan": "Karan's high-pitched, engaging voice is captured in a clear, close-sounding recording. His delivery is slightly faster than normal and conveys a positive tone.",
+    "Sushma": "A female speaker with a soft, warm voice speaks at a slightly faster pace than normal. The recording is very close with no background noise."
 }
 
 class MultilingualAssistant:
@@ -47,11 +66,11 @@ class MultilingualAssistant:
         self.memory = MemoryManager()
         self.translator = Translator()
         
-        # Audio Player (Playback)
-        self.player = AudioPlayer(channels=1, sample_rate=44100) # ParlerTTS standard is 44100Hz
-        
-        # TTS Engine
+        # TTS Engine (load first so we know the correct sampling rate)
         self.tts = get_tts_engine()
+        
+        # Audio Player (Playback)
+        self.player = AudioPlayer(channels=1, sample_rate=self.tts.sampling_rate)
         
         # STT Engine
         self.stt = SpeechToText()
@@ -200,7 +219,8 @@ class MultilingualAssistant:
             print(f"Assistant [en]: {llm_response}")
 
             # 4. Translate Response back to target Indian language
-            translated_response = self.translator.translate_from_english(llm_response, self.target_lang)
+            clean_llm_response = strip_markdown(llm_response)
+            translated_response = self.translator.translate_from_english(clean_llm_response, self.target_lang)
             print(f"Assistant [{self.target_lang}]: {translated_response}")
 
             # 5. Playback: TTS Engine synthesis (streams chunks to play callback)
@@ -208,7 +228,7 @@ class MultilingualAssistant:
             def play_callback(audio_chunk):
                 self.player.play(audio_chunk)
 
-            self.tts.generate_streaming(translated_response, self.speaker_desc, play_callback, language=self.target_lang)
+            self.tts.generate_streaming(translated_response, self.speaker_desc, play_callback)
 
         except Exception as e:
             errors = str(e)

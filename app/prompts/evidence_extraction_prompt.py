@@ -37,11 +37,19 @@ sentences, or data points that are DIRECTLY relevant to the question.
 
 Rules:
 1. Quote the relevant text VERBATIM — do NOT paraphrase or summarize
-2. Include the [Source N] citation for each extracted passage
+2. EVERY extracted passage MUST start with its [Source N] citation on its own line
 3. Extract at most 10 passages
-4. If no passage is relevant to the question, output: "NO_RELEVANT_EVIDENCE"
+4. If no passage is relevant to the question, output EXACTLY: "NO_RELEVANT_EVIDENCE"
 5. Do NOT answer the question — only extract evidence
-6. Include ONLY passages that contain direct facts to answer the question"""
+6. Include ONLY passages that contain direct facts to answer the question
+
+CRITICAL: Each passage MUST begin with [Source N] where N is the number from the context header.
+Example format:
+  [Source 1]
+  Verbatim quote from chunk 1...
+
+  [Source 2]
+  Verbatim quote from chunk 2..."""
 
 
 def build_evidence_extraction_prompt(

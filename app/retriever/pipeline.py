@@ -99,13 +99,12 @@ class RetrievalResult:
             zip(self.chunks[:max_chunks], self.scores[:max_chunks]), start=1
         ):
             header = (
-                f"[{i}] Source: {chunk.doc_title} | "
+                f"Document: {chunk.doc_title} | "
                 f"Section: {chunk.section_path} | "
                 f"Page: {chunk.page_number} | "
-                f"Category: {chunk.doc_category} | "
-                f"Score: {score:.3f}"
+                f"Category: {chunk.doc_category}"
             )
-            parts.append(f"{header}\n{chunk.text}")
+            parts.append(f"[Source {i}] {header}\n{chunk.text}")
 
         return "\n\n---\n\n".join(parts)
 

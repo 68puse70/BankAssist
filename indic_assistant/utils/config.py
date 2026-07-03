@@ -38,15 +38,11 @@ class Config:
     LLM_BASE_URL = os.getenv("LLM_BASE_URL", "")  # URL for local/custom endpoints (e.g. Ollama, LM Studio)
 
     # TTS Settings
-    TTS_MODE = os.getenv("TTS_MODE", "indic_parler")  # indic_parler | remote
+    TTS_MODE = os.getenv("TTS_MODE", "indic_parler")
     TTS_MODEL = os.getenv("TTS_MODEL", "ai4bharat/indic-parler-tts")
     TTS_SPEAKER = os.getenv("TTS_SPEAKER", "Rohit")
     TTS_LANGUAGE = os.getenv("TTS_LANGUAGE", "hi")
     TTS_DEVICE = os.getenv("TTS_DEVICE", "cuda")
-
-    # Remote TTS (Lightning.ai)
-    TTS_REMOTE_URL = os.getenv("TTS_REMOTE_URL", "")
-    TTS_API_KEY = os.getenv("TTS_API_KEY", "")
 
     # RAG Integration Settings
     RAG_ENABLED = os.getenv("RAG_ENABLED", "false").lower() == "true"

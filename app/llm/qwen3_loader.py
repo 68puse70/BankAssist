@@ -38,6 +38,7 @@ from typing import Any, Generator
 import torch
 
 from app.config.settings import get_settings
+from app.llm.remote_llm import RemoteLLM
 from app.utils.exceptions import LLMLoadError, LLMInferenceError, LLMUnavailableError
 from app.utils.logger import get_logger
 
@@ -391,16 +392,33 @@ class Qwen3Model:
 # ---------------------------------------------------------------------------
 # Module-level singleton accessor
 # ---------------------------------------------------------------------------
-_qwen3_instance: Qwen3Model | None = None
+_qwen3_instance: Any = None
+_remote_instance: Any = None
 _qwen3_lock = threading.Lock()
 
 
-def get_qwen3_model() -> Qwen3Model:
+def get_qwen3_model() -> Any:
     """
-    Return the singleton Qwen3Model instance.
-    The model is NOT loaded until `generate_text()` or `stream_generate()` is first called.
+    Return the singleton LLM instance.
+    - If llm.mode == "remote": returns a RemoteLLM (API-based).
+    - If llm.mode == "local": returns a Qwen3Model (loaded locally).
+
+    Both expose the same interface:
+        generate_text(prompt, max_new_tokens, temperature, do_sample, top_p, stop_strings) -> str
+        stream_generate(prompt, max_new_tokens) -> Generator[str, None, None]
+
+    The model is NOT loaded until the first generate call.
     Use this function everywhere instead of instantiating directly.
     """
+    settings = get_settings()
+    if settings.llm_mode == "remote":
+        global _remote_instance
+        if _remote_instance is None:
+            with _qwen3_lock:
+                if _remote_instance is None:
+                    _remote_instance = RemoteLLM()
+        return _remote_instance
+
     global _qwen3_instance
     if _qwen3_instance is None:
         with _qwen3_lock:

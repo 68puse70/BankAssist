@@ -1,0 +1,13 @@
+# Dependencies for BankAssist Voice Assistant
+numpy>=1.26.0
+torch>=2.0.0
+torchaudio>=2.0.0
+transformers>=4.35.0
+parler-tts>=0.1.0
+deep-translator>=1.11.4
+nltk>=3.8.1
+pyaudio>=0.2.14
+requests>=2.31.0
+python-dotenv>=1.0.0
+bitsandbytes>=0.43.0
+accelerate>=0.30.0

@@ -52,23 +52,30 @@ models:
     device: "cuda"
     enabled: true
 
-  # LLM — Fine-tuned Qwen3-4B
-  # Qwen3-4B is locally cached at:
-  #   C:\Users\Nidhesh Gomai\.cache\huggingface\hub\models--Qwen--Qwen3-4B
-  # Use the HF repo ID — transformers resolves from cache automatically.
   llm:
+    # "local" — use Qwen3-4B loaded locally (with LoRA adapter)
+    # "remote" — use an OpenAI-compatible API (e.g. Groq, OpenRouter)
+    mode: "remote"
+
+    # Local model settings (used when mode = "local")
     base_model: "Qwen/Qwen3-4B"
     lora_adapter_path: "fine tuned qwen/QWEN3 QA final"
     quantization: "4bit"               # none | 4bit | 8bit
     device: "cuda"
     max_length: 2048
     max_new_tokens: 1024
-    temperature: 0.1                   # Low temperature for factual accuracy
+    temperature: 0.1
     top_p: 0.9
-    do_sample: false                   # Greedy for max reproducibility
+    do_sample: false
     repetition_penalty: 1.1
     stream: true
-    thinking_mode: false               # Qwen3 thinking mode
+    thinking_mode: false
+
+    # Remote LLM settings (used when mode = "remote")
+    remote:
+      base_url: "https://openrouter.ai/api/v1"
+      model: "nvidia/nemotron-3-ultra-550b-a55b:free"
+      api_key: ""                      # Set via OPENROUTER_API_KEY env var
 
 # -----------------------------------------------------------------------------
 # Ingestion Pipeline
@@ -154,13 +161,13 @@ vectordb:
 retrieval:
   # Stage 1: Query rewriting
   query_rewrite:
-    enabled: true
+    enabled: false
     max_history_turns: 5
 
-  # Stage 2: Multi-query (disabled for speed — each variant adds ~15s LLM call)
+  # Stage 2: Multi-query
   multi_query:
     enabled: false
-    num_variants: 1
+    num_variants: 3
 
   # Stage 3: Hybrid retrieval
   hybrid:
@@ -168,7 +175,7 @@ retrieval:
     sparse_top_k: 20
     rrf_k: 60                          # RRF constant
     final_top_k: 10
-    bm25_enabled: false                 # Disable BM25 to save ~1.5 GB RAM + 21s latency
+    bm25_enabled: true
 
   # Stage 4: Metadata filtering
   metadata_filter:
@@ -181,7 +188,7 @@ retrieval:
   # Stage 6: Contextual compression
   compression:
     enabled: true
-    similarity_threshold: 0.92         # Deduplicate chunks with cosine > this
+    similarity_threshold: 0.99         # Deduplicate chunks with cosine > this
 
   # Stage 7: Parent expansion
   parent_expansion:
@@ -195,11 +202,11 @@ generation:
   evidence_extraction:
     enabled: true
     max_evidence_passages: 10
-  max_context_chunks: 3
+  max_context_chunks: 2
 
   # Confidence scoring
   confidence:
-    min_threshold: 0.40                # Refuse if overall confidence < this
+    min_threshold: 0.30                # Refuse if overall confidence < this (lowered for testing)
     retrieval_weight: 0.35
     generation_weight: 0.30
     citation_weight: 0.35

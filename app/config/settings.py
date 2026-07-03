@@ -215,6 +215,21 @@ class Settings(BaseSettings):
         default=_yaml("models.llm.thinking_mode", False)
     )
 
+    # Remote LLM settings (used when llm.mode == "remote")
+    llm_mode: Literal["local", "remote"] = Field(
+        default=_yaml("models.llm.mode", "local")
+    )
+    llm_remote_base_url: str = Field(
+        default=_yaml("models.llm.remote.base_url", "")
+    )
+    llm_remote_model: str = Field(
+        default=_yaml("models.llm.remote.model", "")
+    )
+    llm_remote_api_key: str = Field(
+        default=_yaml("models.llm.remote.api_key", ""),
+        alias="LLM_REMOTE_API_KEY",
+    )
+
     # -----------------------------------------------------------------------
     # Ingestion
     # -----------------------------------------------------------------------
