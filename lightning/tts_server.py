@@ -18,9 +18,15 @@ if sys.platform.startswith("win"):
 import torch
 import numpy as np
 import soundfile as sf
+import nltk
+import re
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
+from transformers import AutoTokenizer, AutoFeatureExtractor, GenerationConfig
+from parler_tts import ParlerTTSForConditionalGeneration
+
+nltk.download("punkt_tab", quiet=True)
 
 app = FastAPI(title="Remote TTS Server")
 
@@ -30,40 +36,38 @@ app = FastAPI(title="Remote TTS Server")
 API_KEY = os.getenv("TTS_API_KEY", "")
 MODEL_NAME = os.getenv("TTS_MODEL", "ai4bharat/indic-parler-tts")
 DEVICE = os.getenv("TTS_DEVICE", "cuda")
+HF_TOKEN = os.getenv("HUGGINGFACE_TOKEN", "") or None
 
 # ---------------------------------------------------------------------------
-# Lazy-loaded TTS engine
+# Load model at startup (not lazy)
 # ---------------------------------------------------------------------------
-_engine = None
+if HF_TOKEN:
+    logger.info(f"HF token found (starts with: {HF_TOKEN[:4]}...)")
+else:
+    logger.warning("HUGGINGFACE_TOKEN not set — gated models will fail")
 
+logger.info(f"Loading TTS model {MODEL_NAME} on {DEVICE}...")
+torch_dtype = torch.bfloat16 if DEVICE == "cuda" and torch.cuda.is_bf16_supported() else torch.float32
 
-def get_engine():
-    global _engine
-    if _engine is not None:
-        return _engine
-    logger.info(f"Loading TTS model {MODEL_NAME} on {DEVICE}...")
-    from transformers import AutoTokenizer, AutoFeatureExtractor
-    from parler_tts import ParlerTTSForConditionalGeneration
+model = ParlerTTSForConditionalGeneration.from_pretrained(
+    MODEL_NAME,
+    attn_implementation="eager",
+    torch_dtype=torch_dtype,
+    token=HF_TOKEN,
+).to(device=DEVICE, dtype=torch_dtype)
 
-    torch_dtype = torch.bfloat16 if DEVICE == "cuda" and torch.cuda.is_bf16_supported() else torch.float32
-    model = ParlerTTSForConditionalGeneration.from_pretrained(
-        MODEL_NAME, attn_implementation="eager", torch_dtype=torch_dtype
-    ).to(device=DEVICE, dtype=torch_dtype)
-    if getattr(model, "generation_config", None) is None:
-        from transformers import GenerationConfig
-        try:
-            model.generation_config = GenerationConfig.from_pretrained(MODEL_NAME)
-        except Exception:
-            model.generation_config = GenerationConfig.from_model_config(model.config)
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    desc_tokenizer = AutoTokenizer.from_pretrained("google/flan-t5-large")
-    fe = AutoFeatureExtractor.from_pretrained(MODEL_NAME)
-    sr = model.audio_encoder.config.sampling_rate
-    _engine = {"model": model, "tokenizer": tokenizer, "desc_tokenizer": desc_tokenizer,
-               "feature_extractor": fe, "sampling_rate": sr, "device": DEVICE, "torch_dtype": torch_dtype}
-    logger.info(f"TTS model loaded (sampling_rate={sr})")
-    return _engine
+if getattr(model, "generation_config", None) is None:
+    try:
+        model.generation_config = GenerationConfig.from_pretrained(MODEL_NAME, token=HF_TOKEN)
+    except Exception:
+        model.generation_config = GenerationConfig.from_model_config(model.config)
 
+tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, token=HF_TOKEN)
+desc_tokenizer = AutoTokenizer.from_pretrained("google/flan-t5-large")
+feature_extractor = AutoFeatureExtractor.from_pretrained(MODEL_NAME, token=HF_TOKEN)
+sampling_rate = model.audio_encoder.config.sampling_rate
+
+logger.info(f"TTS model loaded (sampling_rate={sampling_rate})")
 
 # ---------------------------------------------------------------------------
 # Request / Response schemas
@@ -92,23 +96,11 @@ async def synthesize(body: TTSRequest, request: Request):
         if key != API_KEY:
             raise HTTPException(status_code=401, detail="Invalid API key")
 
-    engine = get_engine()
-    model = engine["model"]
-    tokenizer = engine["tokenizer"]
-    desc_tokenizer = engine["desc_tokenizer"]
-    sr = engine["sampling_rate"]
-    device = engine["device"]
-    torch_dtype = engine["torch_dtype"]
-
     text = body.text
     speaker_desc = body.speaker_desc
     language = body.language
 
-    import nltk
-    nltk.download("punkt_tab", quiet=True)
-
-    # clean text inline (same logic as TTSEngine.clean_text_for_tts)
-    import re
+    # clean text
     text_clean = text
     text_clean = re.sub(r'\*\*(.+?)\*\*', r'\1', text_clean)
     text_clean = re.sub(r'(?<!\*)\*(?!\*)(.+?)\*(?!\*)', r'\1', text_clean)
@@ -158,7 +150,7 @@ async def synthesize(body: TTSRequest, request: Request):
 
     logger.info(f"Generating TTS: text_len={len(text_clean)}, language={language}")
 
-    desc_inputs = desc_tokenizer(speaker_desc, return_tensors="pt").to(device)
+    desc_inputs = desc_tokenizer(speaker_desc, return_tensors="pt").to(DEVICE)
 
     # chunk text
     sentences = nltk.sent_tokenize(text_clean)
@@ -177,7 +169,7 @@ async def synthesize(body: TTSRequest, request: Request):
         if not chunk.strip():
             continue
         logger.info(f"Chunk {idx+1}/{len(chunks)}")
-        prompt_inputs = tokenizer(chunk, return_tensors="pt").to(device)
+        prompt_inputs = tokenizer(chunk, return_tensors="pt").to(DEVICE)
         with torch.no_grad():
             generation = model.generate(
                 input_ids=desc_inputs.input_ids,
@@ -200,16 +192,16 @@ async def synthesize(body: TTSRequest, request: Request):
         raise HTTPException(status_code=500, detail="No audio generated")
 
     full_audio = np.concatenate(audio_parts)
-    logger.info(f"TTS done: {len(full_audio)/sr:.2f}s audio")
+    logger.info(f"TTS done: {len(full_audio)/sampling_rate:.2f}s audio")
 
     buf = io.BytesIO()
-    sf.write(buf, full_audio, sr, format="WAV", subtype="PCM_16")
+    sf.write(buf, full_audio, sampling_rate, format="WAV", subtype="PCM_16")
     buf.seek(0)
     return Response(content=buf.read(), media_type="audio/wav")
 
 
 # ---------------------------------------------------------------------------
-# Number-to-words helper (duplicated for self-containment)
+# Number-to-words helper
 # ---------------------------------------------------------------------------
 def _num_to_words(num_str: str) -> str:
     num_str = num_str.lstrip("0")
