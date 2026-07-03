@@ -1,7 +1,7 @@
 parler-tts==0.2.3
 transformers==4.46.1
 torch>=2.0.0
-torchaudio>=2.0.0
+torchaudio>=2.0.0,<2.9.0
 torchvision
 fastapi>=0.110.0
 uvicorn[standard]>=0.29.0
