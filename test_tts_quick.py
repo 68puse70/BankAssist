@@ -7,6 +7,9 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+if sys.platform.startswith("win"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 from indic_assistant.tts.engine import TTSEngine
 import numpy as np
 import scipy.io.wavfile as wavfile
@@ -77,7 +80,6 @@ def main():
     print()
 
     if args.preview:
-        from indic_assistant.tts.engine import TTSEngine
         tts = TTSEngine()
         cleaned = tts.clean_text_for_tts(text, "hi")
         print("=== CLEANED TEXT ===")
