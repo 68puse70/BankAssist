@@ -669,9 +669,13 @@ def main():
                             }
                             speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
 
+                            # Format response for natural speech before TTS
+                            from indic_assistant.speech.speech_formatter import format_for_tts
+                            speech_text = format_for_tts(translated_response, language=src_lang)
+
                             if not check_barge_in():
                                 success = synthesize_audio_to_file(
-                                    tts_engine, translated_response, speaker_desc, audio_out_path, language=src_lang
+                                    tts_engine, speech_text, speaker_desc, audio_out_path, language=src_lang
                                 )
                                 if success:
                                     with open(audio_out_path, "rb") as f:

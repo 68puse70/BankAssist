@@ -223,12 +223,16 @@ class MultilingualAssistant:
             translated_response = self.translator.translate_from_english(clean_llm_response, self.target_lang)
             print(f"Assistant [{self.target_lang}]: {translated_response}")
 
-            # 5. Playback: TTS Engine synthesis (streams chunks to play callback)
+            # 5. Format response for natural speech before TTS
+            from indic_assistant.speech.speech_formatter import format_for_tts
+            speech_text = format_for_tts(translated_response, language=self.target_lang)
+
+            # 6. Playback: TTS Engine synthesis (streams chunks to play callback)
             # This callback gets executed whenever a chunk of audio is ready
             def play_callback(audio_chunk):
                 self.player.play(audio_chunk)
 
-            self.tts.generate_streaming(translated_response, self.speaker_desc, play_callback)
+            self.tts.generate_streaming(speech_text, self.speaker_desc, play_callback)
 
         except Exception as e:
             errors = str(e)
