@@ -38,7 +38,7 @@ class TestHealthEndpoint(unittest.TestCase):
         self.assertEqual(data["status"], "HEALTHY")
         self.assertIn("chromadb", data["components"])
         self.assertIn("bge_embedder", data["components"])
-        self.assertIn("qwen3_llm", data["components"])
+        self.assertIn("llm", data["components"])
         self.assertEqual(data["components"]["chromadb"]["status"], "OK")
 
 

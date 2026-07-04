@@ -55,7 +55,7 @@ class BankAssistAPI:
             r = self.session.post(
                 self._url("/api/v1/chat"),
                 json=payload,
-                timeout=120,
+                timeout=300,
             )
             r.raise_for_status()
             return r.json()
@@ -76,7 +76,7 @@ class BankAssistAPI:
                 self._url("/api/v1/chat"),
                 json=payload,
                 stream=True,
-                timeout=180,
+                timeout=300,
             ) as r:
                 r.raise_for_status()
                 buffer = ""
@@ -198,3 +198,5 @@ def init_session_state():
         st.session_state.health_cache = None
     if "health_cache_time" not in st.session_state:
         st.session_state.health_cache_time = 0
+    if "speaker" not in st.session_state:
+        st.session_state.speaker = "Rohit"

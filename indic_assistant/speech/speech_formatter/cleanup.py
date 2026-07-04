@@ -46,6 +46,20 @@ def strip_emojis(text: str) -> str:
     )
 
 
+URL_PLACEHOLDER = {
+    "en": "the bank's website",
+    "hi": "बैंक की वेबसाइट",
+    "mr": "बँकेची वेबसाइट",
+}
+
+
+def replace_urls(text: str, lang_code: str = "en") -> str:
+    placeholder = URL_PLACEHOLDER.get(lang_code, URL_PLACEHOLDER["en"])
+    text = re.sub(r'https?://\S+', f' {placeholder} ', text)
+    text = re.sub(r'www\.\S+', f' {placeholder} ', text)
+    return text
+
+
 def strip_urls(text: str) -> str:
     text = re.sub(r'https?://\S+', '', text)
     text = re.sub(r'www\.\S+', '', text)

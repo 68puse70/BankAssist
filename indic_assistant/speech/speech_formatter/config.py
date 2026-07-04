@@ -7,7 +7,7 @@ class FormatterConfig:
     rewrite_lists: bool = True
     rewrite_headings: bool = True
     conversational_rewrite: bool = True
-    expand_abbreviations: bool = True
+    expand_abbreviations: bool = False
     add_friendly_ending: bool = True
     use_ssml: bool = False
     target_sentence_length: int = 15

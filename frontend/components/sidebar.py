@@ -2,18 +2,25 @@ import streamlit as st
 from frontend.services.api import get_api, generate_session_id
 
 LANGUAGES = {
+    "hi": "Hindi (हिन्दी)",
+    "ta": "Tamil (தமிழ்)",
+    "te": "Telugu (తెలుగు)",
+    "kn": "Kannada (ಕನ್ನಡ)",
+    "ml": "Malayalam (മലയാളം)",
+    "mr": "Marathi (मराठी)",
+    "gu": "Gujarati (ગુજરાતી)",
+    "bn": "Bengali (বাংলা)",
+    "pa": "Punjabi (ਪੰਜਾਬੀ)",
     "en": "English",
-    "hi": "Hindi",
-    "mr": "Marathi",
-    "bn": "Bengali",
-    "ta": "Tamil",
-    "te": "Telugu",
-    "gu": "Gujarati",
-    "kn": "Kannada",
-    "ml": "Malayalam",
-    "pa": "Punjabi",
-    "or": "Odia",
-    "ur": "Urdu",
+}
+
+SPEAKERS = ["Rohit", "Madhur", "Aditi", "Karan", "Sushma"]
+SPEAKER_DESCRIPTIONS = {
+    "Rohit": "Rohit speaks Hindi at a moderate pace with a clear Indian accent and monotone tone.",
+    "Madhur": "Madhur is a male speaker with a low-pitched, calm voice who speaks Hindi at a normal pace with a clear Indian accent.",
+    "Aditi": "Aditi speaks Hindi at a normal pace in a calm, moderate-pitched voice with a clear Indian accent.",
+    "Karan": "Karan speaks Hindi with a clear Indian accent in an engaging, high-pitched voice at a slightly faster pace than normal.",
+    "Sushma": "Sushma speaks Hindi with a clear Indian accent in a soft, warm voice at a slightly faster pace than normal.",
 }
 
 
@@ -47,32 +54,18 @@ def render_sidebar():
             st.session_state.language = lang
             st.rerun()
 
-        st.markdown("### 🎨 Theme")
-        theme = st.radio(
-            "Theme",
-            options=["Light", "Dark"],
-            index=0 if st.session_state.theme == "light" else 1,
-            horizontal=True,
-            key="theme_radio",
+        st.markdown("### 🔊 Voice Settings")
+        speaker = st.selectbox(
+            "TTS Speaker",
+            options=SPEAKERS,
+            index=SPEAKERS.index(st.session_state.get("speaker", "Rohit")),
+            key="speaker_selector",
             label_visibility="collapsed",
         )
-        new_theme = theme.lower()
-        if new_theme != st.session_state.theme:
-            st.session_state.theme = new_theme
+        if speaker != st.session_state.get("speaker", "Rohit"):
+            st.session_state.speaker = speaker
             st.rerun()
-
-        st.markdown("### 🔊 Voice")
-        voice_options = {
-            "default": "Default Female",
-            "male": "Default Male",
-        }
-        st.selectbox(
-            "TTS Voice",
-            options=list(voice_options.keys()),
-            format_func=lambda x: voice_options[x],
-            key="voice_selector",
-            label_visibility="collapsed",
-        )
+        st.caption(SPEAKER_DESCRIPTIONS.get(speaker, ""))
 
         st.divider()
         st.markdown("### 💬 Session")

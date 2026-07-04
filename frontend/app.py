@@ -1,3 +1,7 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import streamlit as st
 
 st.set_page_config(
@@ -37,39 +41,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-col1, col2 = st.columns(2)
-with col1:
-    st.markdown(
-        """
-        <div class="card" style="cursor:pointer;">
-            <div class="card-header">
-                <h3 class="card-title">💬 Start Chatting</h3>
-            </div>
-            <p style="color:var(--text-secondary);font-size:0.9rem;">
-                Type or speak your banking query. Get AI-powered answers 
-                with source citations in real-time.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-with col2:
-    st.markdown(
-        """
-        <div class="card">
-            <div class="card-header">
-                <h3 class="card-title">⚡ Quick Actions</h3>
-            </div>
-            <p style="color:var(--text-secondary);font-size:0.9rem;">
-                Navigate to <strong>Chat</strong> for conversations,
-                <strong>Analytics</strong> for performance metrics, or
-                <strong>Benchmark</strong> to test the pipeline.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+st.page_link(
+    "pages/Chat.py",
+    label="💬 Start Chatting — Type or speak your banking query. Get AI-powered answers with source citations in real-time.",
+    help="Open the chat interface",
+    use_container_width=True,
+)
 
 api = get_api()
 health = st.session_state.health_cache or api.health_check()
@@ -88,13 +65,13 @@ for idx, (name, info) in enumerate(components.items()):
         )
 
 st.markdown("### Navigation")
-nav_cols = st.columns(4)
 pages = [
     ("💬 Chat", "Chat", "Have a conversation"),
     ("📈 Analytics", "Analytics", "View performance metrics"),
-    ("🧪 Benchmark", "Benchmark", "Test and measure"),
+    ("📂 Documents", "Documents", "Browse indexed documents"),
     ("⚙️ Settings", "Settings", "Configure the app"),
 ]
+nav_cols = st.columns(len(pages))
 for idx, (icon_name, page, desc) in enumerate(pages):
     with nav_cols[idx]:
         st.page_link(

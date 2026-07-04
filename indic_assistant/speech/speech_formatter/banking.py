@@ -69,9 +69,6 @@ PAN_RE = re.compile(r'\b[A-Z]{5}[0-9]{4}[A-Z]\b')
 AADHAAR_RE = re.compile(r'\b\d{4}\s?\d{4}\s?\d{4}\b')
 LONG_DIGITS_RE = re.compile(r'(?<!\w)(\d{10,})(?!\w)')
 
-URL_RE = re.compile(r'https?://\S+')
-EMAIL_RE = re.compile(r'\S+@\S+\.\S+')
-
 
 def protect_identifiers(
     text: str, registry: ProtectionRegistry | None = None
@@ -100,9 +97,6 @@ def protect_do_not_rewrite(
             placeholder = f"__DNR_{reg.next_id()}__"
             text = text.replace(term, placeholder, 1)
             reg.add_dnr(placeholder, term)
-
-    text = _protect_matches(text, URL_RE, reg, "dnr")
-    text = _protect_matches(text, EMAIL_RE, reg, "dnr")
 
     return text, reg
 

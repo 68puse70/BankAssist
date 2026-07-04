@@ -8,6 +8,22 @@ and automatic device placement (CUDA/MPS/CPU).
 
 from __future__ import annotations
 
+from typing import Any
+
+import transformers as _transformers
+
+# Monkey-patch: FlagEmbedding 1.4.0 passes the old `dtype` kwarg to
+# AutoModel.from_pretrained(), but transformers >= 4.46 forwards it to
+# __init__() where XLMRobertaModel rejects it.  Translate to `torch_dtype`.
+_orig_from_pretrained = _transformers.AutoModel.from_pretrained
+
+def _patched_from_pretrained(*args: Any, **kwargs: Any) -> Any:
+    if "dtype" in kwargs and "torch_dtype" not in kwargs:
+        kwargs["torch_dtype"] = kwargs.pop("dtype")
+    return _orig_from_pretrained(*args, **kwargs)
+
+_transformers.AutoModel.from_pretrained = staticmethod(_patched_from_pretrained)
+
 # CRITICAL: FlagEmbedding must be imported at the absolute top on Windows to prevent DLL load order crashes.
 from FlagEmbedding import BGEM3FlagModel
 
@@ -15,7 +31,6 @@ import hashlib
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 

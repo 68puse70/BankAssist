@@ -41,7 +41,7 @@ def format_for_tts(
             doc.text, lang, protection_registry
         )
     if cfg.protect_urls:
-        doc.text = cleanup.strip_urls(doc.text)
+        doc.text = cleanup.replace_urls(doc.text, language)
         doc.text = cleanup.strip_emails(doc.text)
 
     # Stage 3: Structure formatting (headings, lists, sentences, punctuation)

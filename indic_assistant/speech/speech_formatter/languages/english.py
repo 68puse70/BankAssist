@@ -67,7 +67,7 @@ ENDING_TEMPLATES = {
     "faq": "I hope this answers your question. Feel free to ask if you need more information.",
     "banking_info": "This information is based on current bank guidelines. Would you like to know more?",
     "closing": "Thank you for banking with us. Is there anything else I can help you with?",
-    "general": "Can I help you with anything else?",
+    "general": "Can I help you with any more questions on this?",
 }
 
 ABBREVIATIONS = {

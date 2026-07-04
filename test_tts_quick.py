@@ -1,6 +1,10 @@
 """
 Quick TTS test — skips RAG entirely.
-Usage: python test_tts_quick.py
+Usage:
+  python test_tts_quick.py                        # generate audio via TTS engine
+  python test_tts_quick.py --preview               # preview TTS-cleaned text only
+  python test_tts_quick.py --mode formatter        # preview speech-formatted text only
+  python test_tts_quick.py --mode both             # show both TTS-cleaned and speech-formatted
 """
 
 import sys
@@ -48,6 +52,22 @@ SAMPLE_TEXTS = {
 }
 
 
+def show_formatted(text, language):
+    from indic_assistant.speech.speech_formatter.formatter import format_for_tts
+    result = format_for_tts(text, language=language)
+    print(f"=== SPEECH FORMATTER ({language}) ===")
+    print(result)
+    print()
+
+
+def show_tts_cleaned(text):
+    tts = TTSEngine()
+    cleaned = tts.clean_text_for_tts(text, "hi")
+    print("=== TTS CLEANED TEXT ===")
+    print(cleaned)
+    print()
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description="Quick TTS test")
@@ -59,6 +79,10 @@ def main():
                         help="Speaker name (Rohit, Madhur, Aditi, Karan, Sushma)")
     parser.add_argument("--preview", action="store_true",
                         help="Only show cleaned text, skip audio generation")
+    parser.add_argument("--mode", choices=["tts", "formatter", "both"], default=None,
+                        help="Preview mode (overrides --preview)")
+    parser.add_argument("--lang", choices=["en", "hi", "mr"], default="hi",
+                        help="Language for speech formatter output")
     args = parser.parse_args()
 
     SPEAKER_DESCRIPTIONS = {
@@ -79,13 +103,22 @@ def main():
     print(text)
     print()
 
+    mode = args.mode or "tts"
+
+    if mode == "formatter":
+        show_formatted(text, args.lang)
+        print("Formatter preview only — no audio generated.")
+        return
+
+    if mode == "both":
+        show_tts_cleaned(text)
+        show_formatted(text, args.lang)
+        print("Both previews shown above — no audio generated.")
+        return
+
     if args.preview:
-        tts = TTSEngine()
-        cleaned = tts.clean_text_for_tts(text, "hi")
-        print("=== CLEANED TEXT ===")
-        print(cleaned)
-        print()
-        print("Preview only — no audio generated. Use --preview to compare, or omit it to generate audio.")
+        show_tts_cleaned(text)
+        print("Preview only — no audio generated. Use --mode formatter or --mode both for more.")
         return
 
     print("Loading TTS engine...")

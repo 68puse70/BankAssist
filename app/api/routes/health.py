@@ -86,10 +86,13 @@ async def health_check() -> Any:
         # Force lazy load checks
         llm.load_model()
         latency = round((time.perf_counter() - t0) * 1000, 2)
-        components["qwen3_llm"] = ComponentStatus(status="OK", latency_ms=latency)
+        model_name = settings.llm_remote_model if settings.llm_mode == "remote" else settings.qwen3_base_model
+        components["llm"] = ComponentStatus(
+            status="OK", latency_ms=latency, message=f"Model: {model_name}"
+        )
     except Exception as exc:
         logger.error("health_check_llm_failed", error=str(exc))
-        components["qwen3_llm"] = ComponentStatus(status="ERROR", message=str(exc))
+        components["llm"] = ComponentStatus(status="ERROR", message=str(exc))
 
     # Component 4: Google Drive Credentials check
     drive_cred_ok = False

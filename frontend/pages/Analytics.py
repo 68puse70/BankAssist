@@ -1,3 +1,8 @@
+import sys
+import sqlite3
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
 import streamlit as st
 import pandas as pd
 
@@ -16,6 +21,43 @@ from frontend.components.metrics import render_analytics_charts
 from frontend.services.api import get_api, init_session_state
 
 
+def get_db_metrics():
+    db_path = Path("data/assistant.db")
+    if not db_path.exists():
+        return {"sessions": 0, "turns": 0, "avg_latency": 0.0, "refusals": 0}
+    try:
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM sessions")
+            sessions = cursor.fetchone()[0] or 0
+            cursor.execute("SELECT COUNT(*), AVG(latency_ms) FROM interactions")
+            turn_row = cursor.fetchone()
+            turns = turn_row[0] or 0
+            avg_latency = turn_row[1] or 0.0
+            cursor.execute("SELECT COUNT(*) FROM interactions WHERE confidence < 0.4 AND confidence IS NOT NULL")
+            refusals = cursor.fetchone()[0] or 0
+            return {"sessions": sessions, "turns": turns, "avg_latency": avg_latency, "refusals": refusals}
+    except Exception:
+        return {"sessions": 0, "turns": 0, "avg_latency": 0.0, "refusals": 0}
+
+
+def get_recent_interactions():
+    db_path = Path("data/assistant.db")
+    if not db_path.exists():
+        return []
+    try:
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT session_id, timestamp, original_text, english_translation, llm_response, translated_response, confidence, latency_ms FROM interactions ORDER BY timestamp DESC LIMIT 20"
+            )
+            rows = cursor.fetchall()
+            return [dict(row) for row in rows]
+    except Exception:
+        return []
+
+
 def run():
     init_session_state()
     render_header()
@@ -25,7 +67,7 @@ def run():
 
     api = get_api()
 
-    tab1, tab2, tab3 = st.tabs(["Dashboard", "Latency Breakdown", "System Status"])
+    tab1, tab2, tab3, tab4 = st.tabs(["Dashboard", "Latency Breakdown", "Database Logs", "System Status"])
 
     with tab1:
         _render_dashboard()
@@ -34,6 +76,9 @@ def run():
         _render_latency_breakdown()
 
     with tab3:
+        _render_db_logs()
+
+    with tab4:
         _render_system_status(api)
 
 
@@ -124,6 +169,33 @@ def _render_latency_breakdown():
             }
         )
         st.bar_chart(stage_data.set_index("Stage"), use_container_width=True)
+
+
+def _render_db_logs():
+    st.markdown("### Database Logs & Metrics")
+
+    metrics = get_db_metrics()
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Total Sessions", metrics["sessions"])
+    with col2:
+        st.metric("Dialogue Turns", metrics["turns"])
+    with col3:
+        st.metric("Avg RAG Latency", f"{metrics['avg_latency']:.1f} ms")
+    with col4:
+        st.metric("Safety Refusals", metrics["refusals"])
+
+    st.subheader("Recent Interaction Logs")
+    logs = get_recent_interactions()
+    if logs:
+        df = pd.DataFrame(logs)
+        df.columns = [
+            "Session ID", "Timestamp", "User Text", "English Translation",
+            "English Answer", "Translated Answer", "Confidence", "Latency (ms)",
+        ]
+        st.dataframe(df, use_container_width=True)
+    else:
+        st.info("No logs currently recorded in assistant.db.")
 
 
 def _render_system_status(api):

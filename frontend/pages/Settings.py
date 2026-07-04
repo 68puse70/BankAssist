@@ -1,3 +1,7 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
 import streamlit as st
 
 st.set_page_config(
@@ -21,8 +25,8 @@ def run():
 
     st.markdown("## ⚙️ Settings")
 
-    tab1, tab2, tab3, tab4 = st.tabs(
-        ["General", "Backend", "Audio", "About"]
+    tab1, tab2, tab3 = st.tabs(
+        ["General", "Backend", "Audio"]
     )
 
     with tab1:
@@ -31,8 +35,6 @@ def run():
         _render_backend_settings()
     with tab3:
         _render_audio_settings()
-    with tab4:
-        _render_about()
 
 
 def _render_general_settings():
@@ -85,8 +87,7 @@ def _render_general_settings():
 
     if st.button("🗑️ Clear All Data", type="secondary", use_container_width=True):
         keys = ["messages", "conversation_history", "last_metrics",
-                "pipeline_status", "benchmark_results", "benchmark_df",
-                "benchmark_success_df"]
+                "pipeline_status"]
         for k in keys:
             if k in st.session_state:
                 del st.session_state[k]
