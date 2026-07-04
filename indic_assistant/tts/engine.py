@@ -25,14 +25,18 @@ class TTSEngine:
                 logger.warning("CUDA requested but not available – falling back to CPU.")
                 self.device = "cpu"
         
+        self.on_cpu = self.device == "cpu"
+        
         logger.info(f"Loading TTS model {self.model_name} on device: {self.device}...")
         
         try:
+            dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+            attn = "sdpa" if torch.cuda.is_available() else "eager"
             self.model = ParlerTTSForConditionalGeneration.from_pretrained(
                 self.model_name,
-                attn_implementation="eager",
-                torch_dtype=torch.float32,
-            ).to(self.device).to(dtype=torch.float32)
+                attn_implementation=attn,
+                torch_dtype=dtype,
+            ).to(self.device).to(dtype=dtype)
 
             self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
             self.description_tokenizer = AutoTokenizer.from_pretrained("google/flan-t5-large")
@@ -273,8 +277,7 @@ class TTSEngine:
                         attention_mask=desc_inputs.attention_mask,
                         prompt_input_ids=prompt_inputs.input_ids,
                         prompt_attention_mask=prompt_inputs.attention_mask,
-                        do_sample=True,
-                        temperature=0.6,
+                        do_sample=False,
                         return_dict_in_generate=True,
                     )
                 

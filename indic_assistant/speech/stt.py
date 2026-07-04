@@ -38,29 +38,32 @@ class SpeechToText:
         if self.device.startswith("cuda"):
             self.torch_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
 
-        # Try to find local cached model or download
+        self.model = None
+        self.pipe = None
+        self.processor = None
+        self._load_model()
+
+    def _load_model(self) -> None:
+        """Load (or reload) the Whisper model onto GPU."""
         model_source = self._find_local_model() or self.model_name
         logger.info(f"Loading Whisper model from: {model_source}")
-        
+
         try:
             config = WhisperConfig.from_pretrained(str(model_source), token=self.hf_token)
-            # Apply Indic WhisperLarge dimensions if needed
             for key, value in INDIC_WHISPER_LARGE_DIMS.items():
                 setattr(config, key, value)
-            
-            # Load model in correct device and dtype
+
             self.model = WhisperForConditionalGeneration.from_pretrained(
-                str(model_source), 
+                str(model_source),
                 config=config,
                 torch_dtype=self.torch_dtype,
                 token=self.hf_token
             ).to(self.device)
-            
+
             self._patch_whisper_generation_config(self.model)
-            
+
             self.processor = WhisperProcessor.from_pretrained(str(model_source), token=self.hf_token)
-            
-            # Build automatic-speech-recognition pipeline
+
             self.pipe = pipeline(
                 "automatic-speech-recognition",
                 model=self.model,
@@ -71,8 +74,31 @@ class SpeechToText:
             )
             logger.info("SpeechToText pipeline initialized successfully.")
         except Exception as e:
+            self.model = None
+            self.pipe = None
+            self.processor = None
             logger.error(f"Error loading STT pipeline: {e}")
             raise
+
+    def unload_model(self) -> None:
+        """Move STT model off GPU and free VRAM before TTS loads."""
+        if self.model is None:
+            return
+        logger.info("Unloading STT model from GPU...")
+        try:
+            self.model = self.model.to("cpu")
+        except Exception:
+            pass
+        del self.pipe
+        del self.model
+        del self.processor
+        self.model = None
+        self.pipe = None
+        self.processor = None
+        import gc
+        torch.cuda.empty_cache()
+        gc.collect()
+        logger.info("STT model unloaded, VRAM freed.")
 
     def _find_local_model(self) -> Path | None:
         """Looks for model in Hugging Face local cache."""
@@ -127,9 +153,13 @@ class SpeechToText:
         """
         Transcribes a 16kHz float32 numpy array directly using Whisper pipeline.
         Normalizes and prepares audio first to maximize transcription accuracy.
+        Auto-reloads model if it was previously unloaded.
         """
         if audio_array.size == 0:
             return ""
+
+        if self.model is None:
+            self._load_model()
 
         # Peak normalization to prevent low gain / quiet recording issues and clipping
         max_amplitude = np.max(np.abs(audio_array))

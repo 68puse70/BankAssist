@@ -291,6 +291,11 @@ elif input_type == "Live Microphone":
         st.write(f"**Audio frames received:** {st.session_state.frame_count}")
         st.write(f"**STT status:** {'⏳ Processing...' if st.session_state.stt_status == 'processing' else '✅ Idle'}")
         st.write(f"**Audio segments collected:** {len(st.session_state.audio_segments)}")
+        if st.session_state.audio_segments:
+            segs = st.session_state.audio_segments
+            for i, s in enumerate(segs):
+                status = "✅ submitted" if s.get("submitted") else ("⏳ transcribing" if s["text"] is None else "📝 pending")
+                st.write(f"  Seg {i}: {status} — text={'yes' if s['text'] else 'no'}, eng={'yes' if s.get('edited_text') else 'no'}")
         st.write(f"**VAD loaded:** {'✅' if st.session_state.get('vad') else '❌'}")
         st.write(f"**Mic state:** {'🔊 ON' if st.session_state.mic_on else '🔇 OFF'}")
 
@@ -320,16 +325,18 @@ elif input_type == "Live Microphone":
 
     # Audio segments management
     if st.session_state.audio_segments:
-        st.markdown("### Recorded Audio")
+        st.markdown(f"### Recorded Audio ({len(st.session_state.audio_segments)} segment(s))")
         for seg in st.session_state.audio_segments:
             if seg["submitted"]:
                 with st.container():
                     st.audio(seg["audio_wav"], format="audio/wav")
-                    st.caption(f"🎤 **Original:** {seg['text']}")
-                    st.caption(f"🔠 **English:** {seg.get('edited_text', seg.get('english_text', seg['text']))}")
+                    orig = seg["text"] or "(no text)"
+                    eng = seg.get("edited_text") or seg.get("english_text") or "(no translation)"
                     fb = seg.get("translation_fallback", False)
                     label = "⚠️ via MyMemory" if fb else "✅ via Google"
-                    st.caption(f"{label} — ✅ Submitted")
+                    st.markdown(f"🎤 **Original:** {orig}")
+                    st.markdown(f"🔠 **English:** {eng}")
+                    st.markdown(f"{label} — ✅ Submitted")
                 continue
             with st.container():
                 st.audio(seg["audio_wav"], format="audio/wav")
@@ -342,7 +349,7 @@ elif input_type == "Live Microphone":
                             st.session_state.audio_segments.remove(seg)
                             st.rerun()
                 else:
-                    st.caption(f"🎤 Original: {seg['text']}")
+                    st.markdown(f"🎤 **Original:** {seg['text']}")
                     eng_text = seg.get("english_text") or seg["text"]
                     edited = st.text_area(
                         "English Transcript",
@@ -372,11 +379,27 @@ elif input_type == "Live Microphone":
                             st.session_state.audio_segments.remove(seg)
                             st.rerun()
 
+    # Show persistent RAG errors (survives st.rerun)
+    if st.session_state.get("_last_rag_error"):
+        st.error(f"⚠️ {st.session_state._last_rag_error}")
+
+    # Plain-text transcription history (always visible)
+    if st.session_state.audio_segments:
+        lines = []
+        for s in st.session_state.audio_segments:
+            t = s["text"] or "(waiting for STT...)"
+            e = s.get("edited_text") or s.get("english_text") or ""
+            status = "✅" if s.get("submitted") else "⏳"
+            lines.append(f"{status} {t}" + (f" → {e}" if e and e != t else ""))
+        with st.expander("📝 Transcription History", expanded=True):
+            st.code("\n".join(lines), language="text")
+
     if st.session_state.auto_submit and st.session_state.audio_segments:
         latest = st.session_state.audio_segments[-1]
         if not latest.get("retried") and not latest["submitted"] and latest.get("edited_text") and latest["edited_text"].strip():
             st.session_state.pending_submit = latest["edited_text"]
             latest["submitted"] = True
+            st.info(f"🚀 Auto-submitting: \"{latest['edited_text'][:60]}{'...' if len(latest['edited_text']) > 60 else ''}\"")
 
     if st.session_state.pending_submit is not None:
         user_input_text = st.session_state.pending_submit
@@ -441,6 +464,10 @@ if query_submitted:
             st.stop()
 
         st.session_state.pipeline_status["stt"] = "completed"
+        try:
+            get_stt_engine().unload_model()
+        except Exception:
+            pass
         st.session_state.pipeline_status["translation"] = "running"
         with pipeline_ph:
             render_pipeline(st.session_state.pipeline_status)
@@ -471,6 +498,7 @@ if query_submitted:
         translated_response = ""
 
         if not pipeline_aborted:
+            st.info("⏳ Querying RAG system...")
             try:
                 result = api.chat_sync(
                     session_id=st.session_state.session_id,
@@ -479,9 +507,12 @@ if query_submitted:
                 )
 
                 if "error" in result:
-                    st.error(f"RAG API error: {result['error']}")
+                    err = result['error']
+                    st.error(f"RAG API error: {err}")
+                    st.session_state._last_rag_error = f"RAG API error: {err}"
                     rag_response = "I'm sorry, I encountered an error."
                 else:
+                    st.session_state._last_rag_error = None
                     rag_response = result.get("answer", "")
                     confidence = result.get("confidence", 0)
                     confidence_label = result.get("confidence_label", "UNKNOWN")
@@ -490,6 +521,7 @@ if query_submitted:
 
             except Exception as e:
                 st.error(f"RAG pipeline error: {e}")
+                st.session_state._last_rag_error = f"RAG pipeline error: {e}"
                 rag_response = "I'm sorry, I encountered an error."
 
         st.session_state.pipeline_status["rag"] = "completed"
@@ -547,6 +579,8 @@ if query_submitted:
                 with st.spinner("Synthesizing speech response..."):
                     try:
                         tts_engine = get_tts_engine()
+                        if getattr(tts_engine, "on_cpu", False):
+                            st.warning("TTS running on CPU — each chunk may take 30s+")
                         speaker_name = st.session_state.get("speaker", "Rohit")
                         speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
 
