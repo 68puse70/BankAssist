@@ -167,6 +167,18 @@ class BankAssistAPI:
         except requests.RequestException as e:
             return {"error": f"Close session failed: {e}"}
 
+    def get_session_history(self, user_id: str, limit: int = 50) -> dict:
+        try:
+            r = self.session.get(
+                self._url(f"/api/v1/sessions/{user_id}"),
+                params={"limit": limit},
+                timeout=30,
+            )
+            r.raise_for_status()
+            return r.json()
+        except requests.RequestException as e:
+            return {"error": f"Get session history failed: {e}"}
+
 
 def get_api() -> BankAssistAPI:
     if "api_client" not in st.session_state:

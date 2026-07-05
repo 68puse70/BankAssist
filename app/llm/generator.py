@@ -56,6 +56,7 @@ class Citation:
     doc_category: str
     source_url: str
     chunk_id: str
+    snippet: str = ""
 
 
 @dataclass
@@ -313,6 +314,7 @@ class AnswerGenerator:
                     doc_category=chunk.doc_category,
                     source_url=chunk.source_url,
                     chunk_id=chunk.chunk_id,
+                    snippet=chunk.text[:300],
                 ))
 
         return citations

@@ -106,7 +106,12 @@ def render_sidebar():
                 if "error" in result:
                     st.error(result["error"])
                 else:
+                    st.session_state.last_summary = result.get("summary", "")
                     st.success("Session closed and summarized!")
+
+            if st.session_state.get("last_summary"):
+                with st.expander("📄 Last Session Summary", expanded=False):
+                    st.markdown(st.session_state.last_summary)
 
         st.divider()
         st.markdown(

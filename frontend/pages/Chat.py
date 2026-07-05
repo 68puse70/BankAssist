@@ -449,6 +449,8 @@ elif input_type == "Live Microphone":
 # QUERY PROCESSING
 # ===================================================================
 if query_submitted:
+    st.session_state._pipeline_running = True
+    st.session_state._pipeline_completed_at = 0.0
     st.session_state.pipeline_status = {
         "audio": "completed", "stt": "running", "translation": "pending",
         "rag": "pending", "llm": "pending", "tts": "pending",
@@ -495,6 +497,7 @@ if query_submitted:
                 st.info(f"🎙️ **Mic Input:** {raw_transcription}")
 
         if not query_submitted:
+            st.session_state._pipeline_running = False
             st.stop()
 
         st.session_state.pipeline_status["stt"] = "completed"
@@ -523,6 +526,7 @@ if query_submitted:
             render_pipeline(st.session_state.pipeline_status)
 
         # 3. RAG via API
+        drain_result_queue(src_lang)
         pipeline_aborted = check_barge_in()
         rag_response = ""
         confidence = 0.0
@@ -570,9 +574,12 @@ if query_submitted:
             if citations:
                 with st.expander("📚 Chunks Retrieved & Cited"):
                     for cite in citations:
+                        page_str = f"Page {cite['page_number']}" if cite.get("page_number") else ""
+                        section_str = f"Section: {cite['section_path']}" if cite.get("section_path") else ""
+                        parts = [p for p in [page_str, section_str] if p]
+                        meta = f" ({', '.join(parts)})" if parts else ""
                         st.markdown(
-                            f"**{cite.get('doc_title', 'Document')}** "
-                            f"(Page {cite.get('page_number', '?')} | Section: {cite.get('section_path', '—')})"
+                            f"**{cite.get('doc_title', 'Document')}**{meta}"
                         )
                         if cite.get("source_url"):
                             st.caption(f"URL: {cite['source_url']}")
@@ -586,6 +593,7 @@ if query_submitted:
                 delta_color="normal" if confidence >= 0.4 else "inverse",
             )
 
+            drain_result_queue(src_lang)
             pipeline_aborted = check_barge_in()
 
             # 4. Translate back
@@ -603,6 +611,7 @@ if query_submitted:
                 translated_response = rag_response
 
             st.session_state.pipeline_status["translation"] = "completed"
+            drain_result_queue(src_lang)
             pipeline_aborted = check_barge_in()
 
             # 5. TTS
@@ -625,6 +634,7 @@ if query_submitted:
                         temp_dir = tempfile.gettempdir()
                         audio_out_path = os.path.join(temp_dir, f"response_{st.session_state.session_id}.wav")
 
+                        drain_result_queue(src_lang)
                         if not check_barge_in():
                             tts_success, audio_bytes = synthesize_audio_to_file(tts_engine, speech_text, speaker_desc, audio_out_path)
                             if tts_success:
@@ -639,6 +649,7 @@ if query_submitted:
         if pipeline_aborted:
             st.info("🛑 Pipeline interrupted — new speech detected.")
             st.session_state.pipeline_status = {}
+            st.session_state._pipeline_running = False
             st.rerun()
 
     st.session_state.pipeline_status = {}
@@ -673,6 +684,7 @@ if query_submitted:
         "citations": citations,
     })
     st.session_state._pipeline_completed_at = time.time()
+    st.session_state._pipeline_running = False
 
 # ===================================================================
 # Display Chat Messages
@@ -726,10 +738,16 @@ st.markdown("</div>", unsafe_allow_html=True)
 # Poll the transcription queue every 1s while mic is on.
 # Placed at the bottom so the full page (header, messages, audio) is
 # rendered before the sleep blocks the script.
-# Cooldown: after a pipeline completes, wait 6s before resuming poll
-# so the user has time to play the audio without interruption.
-if input_type == "Live Microphone" and st.session_state.mic_on and not query_submitted:
-    last_done = st.session_state.get("_pipeline_completed_at", 0.0)
-    if time.time() - last_done > 6.0:
+# After a pipeline completes, actively wait out the 6s cooldown so the
+# user has time to hear the TTS without interruption, then resume polling.
+if input_type == "Live Microphone" and st.session_state.mic_on:
+    pipeline_running = st.session_state.get("_pipeline_running", False)
+    if not pipeline_running:
+        last_done = st.session_state.get("_pipeline_completed_at", 0.0)
+        if last_done > 0:
+            wait = last_done + 6.0 - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            st.session_state._pipeline_completed_at = 0.0
         time.sleep(1.0)
         st.rerun()

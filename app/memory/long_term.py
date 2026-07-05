@@ -193,3 +193,69 @@ class LongTermMemory:
                 error=str(exc),
             )
             return []
+
+    def list_summaries(
+        self,
+        user_id: str,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        List all session summaries for a user, ordered by most recent first.
+
+        Uses ChromaDB's metadata filter (no embedding needed) to retrieve
+        all summaries belonging to a given user_id.
+
+        Args:
+            user_id: The customer ID to filter by.
+            limit: Maximum number of summaries to return (defaults to 50).
+
+        Returns:
+            List of memory records: [{"summary": str, "timestamp": str, "session_id": str}]
+        """
+        if not self.settings.memory_long_term_enabled:
+            return []
+
+        k = limit or 50
+
+        try:
+            logger.debug(
+                "listing_session_summaries",
+                user_id=user_id,
+                limit=k,
+            )
+
+            results = self.collection.get(
+                where={"user_id": user_id},
+                limit=k,
+            )
+
+            memories = []
+            if results and results.get("ids"):
+                documents = results.get("documents", [])
+                metadatas = results.get("metadatas", [])
+
+                for doc, meta in zip(documents, metadatas):
+                    if doc and meta:
+                        memories.append({
+                            "summary": doc,
+                            "timestamp": meta.get("timestamp", ""),
+                            "session_id": meta.get("session_id", ""),
+                        })
+
+            # Sort by timestamp descending (most recent first)
+            memories.sort(key=lambda m: m.get("timestamp", ""), reverse=True)
+
+            logger.info(
+                "session_summaries_listed",
+                user_id=user_id,
+                summaries_found=len(memories),
+            )
+            return memories
+
+        except Exception as exc:
+            logger.warning(
+                "list_summaries_failed",
+                user_id=user_id,
+                error=str(exc),
+            )
+            return []

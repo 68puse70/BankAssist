@@ -77,13 +77,10 @@ class MultiQueryGenerator:
         n = self.settings.retrieval_num_variants
 
         try:
-            prompt = (
-                _VARIANT_SYSTEM_PROMPT.format(n=n)
-                + f"\n\nOriginal query: {query}\n\nVariants:"
-            )
             llm = self._get_llm()
             raw_output = llm.generate_text(
-                prompt=prompt,
+                prompt=f"Original query: {query}\n\nVariants:",
+                system_prompt=_VARIANT_SYSTEM_PROMPT.format(n=n),
                 max_new_tokens=256,
                 temperature=0.3,
                 do_sample=True,

@@ -2,65 +2,98 @@
 BankAssist RAG — Query Rewriter (Stage 1)
 ==========================================
 Conversation-aware query rewriting.
-Resolves coreferences ("it", "that policy", "the previous one") using the
-recent conversation history and produces a fully self-contained, standalone
-query that the retrieval pipeline can process without any conversation context.
+Resolves coreferences ("it", "that", "this") using the recent conversation
+history and produces a fully self-contained, standalone query that the
+retrieval pipeline can process without any conversation context.
 
 Design Notes
 ------------
-- Uses a small, targeted LLM call (NOT the generation model) to keep latency
-  low — we only need a single short output sentence.
-- Falls back gracefully: if the LLM call fails, the original query is returned
-  unchanged so the pipeline never stalls.
+- Uses deterministic rule-based coreference resolution (no LLM call).
+- If the current query contains a pronoun and the previous user message
+  contains a topic noun phrase, the pronoun is replaced inline.
+- If no pronoun is detected, the query is returned unchanged (zero overhead).
+- Falls back gracefully: if topic extraction fails, the original query is
+  returned unchanged so the pipeline never stalls.
 - Stateless — all context is passed in, not stored here.
 """
 
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
 
 from app.config.settings import get_settings
-from app.utils.exceptions import QueryRewriteError
 from app.utils.logger import get_logger
-
-if TYPE_CHECKING:
-    pass
 
 logger = get_logger(__name__)
 
-# ---------------------------------------------------------------------------
-# System prompt for the rewriter
-# ---------------------------------------------------------------------------
-_REWRITE_SYSTEM_PROMPT = """You are a query rewriting assistant for a banking document QA system.
+# Words stripped from the previous query during topic extraction
+_STOPWORDS: set[str] = {
+    "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "ask",
+    "at", "be", "been", "before", "being", "both", "but", "by", "can", "could", "describe",
+    "did", "do", "does", "doing", "down", "each", "every", "explain", "find", "for",
+    "from", "further", "get", "give", "had", "has", "have", "having", "he", "her", "here",
+    "hers", "herself", "him", "himself", "his", "how", "i", "if", "in", "into", "is",
+    "it", "its", "itself", "just", "know", "list", "make", "many", "may", "me", "might",
+    "more", "much", "must", "my", "myself", "need", "no", "nor", "not", "of", "off", "on",
+    "once", "only", "or", "other", "our", "ours", "ourselves", "out", "over", "own",
+    "per", "please", "provide", "quite", "really", "see", "shall", "she", "should",
+    "show", "so", "some", "still", "take", "tell", "than", "that", "the", "their",
+    "them", "themselves", "then", "there", "these", "they", "this", "those", "through",
+    "to", "too", "under", "up", "very", "want", "was", "we", "were", "what", "when",
+    "where", "which", "while", "who", "whom", "whose", "why", "will", "with", "would",
+    "yet", "you", "your", "yours", "yourself", "yourselves",
+    "yes", "no", "ok", "okay", "sure", "got", "thanks", "thank",
+}
 
-Your ONLY task: rewrite the user's LATEST query into a single, fully self-contained search query
-that can be understood without any prior conversation context.
-
-Rules:
-1. Resolve ALL pronouns and references (it, that, this, they, the previous one, the above, etc.)
-2. Make the query specific and searchable
-3. Preserve all important banking terms exactly
-4. Output ONLY the rewritten query — no explanation, no quotes, no prefix
-5. If the query is already standalone and clear, output it unchanged
-6. Never add information that was not in the conversation"""
+# Pronouns that indicate coreference to a previous topic
+_PRONOUNS: set[str] = {"it", "this", "that", "they", "them", "these", "those"}
 
 
-def _build_rewrite_prompt(query: str, history: list[dict[str, str]]) -> str:
-    """Build the full prompt for the rewriter."""
-    lines = [_REWRITE_SYSTEM_PROMPT, ""]
+def _contains_pronoun(query: str) -> bool:
+    """Check whether *query* contains any resolvable pronoun."""
+    words = re.findall(r"\b\w+\b", query.lower())
+    return any(w in _PRONOUNS for w in words)
 
-    if history:
-        lines.append("=== Recent Conversation ===")
-        for turn in history:
-            role = turn.get("role", "user").upper()
-            content = turn.get("content", "").strip()
-            lines.append(f"{role}: {content}")
-        lines.append("")
 
-    lines.append(f"=== Latest Query ===\n{query}")
-    lines.append("\n=== Rewritten Standalone Query ===")
-    return "\n".join(lines)
+def _extract_topic(previous_query: str) -> str | None:
+    """Extract the main topic noun phrase from *previous_query*.
+
+    Returns the last 1–3 substantive (non-stopword) words in their original
+    casing, or ``None`` when no topic can be identified.
+    """
+    if not previous_query or not previous_query.strip():
+        return None
+
+    clean = re.sub(r"[^\w\s]", " ", previous_query)
+    words = clean.split()
+
+    meaningful = [
+        w
+        for w in words
+        if w.lower() not in _STOPWORDS and len(w) > 1
+    ]
+
+    if not meaningful:
+        return None
+
+    return " ".join(meaningful[-2:])
+
+
+def _resolve_pronouns(query: str, topic: str) -> str:
+    """Replace every pronoun in *query* with *topic*."""
+    if not topic:
+        return query
+
+    words = query.split()
+    resolved: list[str] = []
+    for word in words:
+        stripped = word.strip(".,;:!?")
+        if stripped.lower() in _PRONOUNS:
+            resolved.append(topic)
+        else:
+            resolved.append(word)
+
+    return " ".join(resolved)
 
 
 class QueryRewriter:
@@ -68,19 +101,25 @@ class QueryRewriter:
     Stage 1 of the retrieval pipeline.
 
     Rewrites the user's latest query into a self-contained, coreference-resolved
-    query using the Qwen3 LLM. Falls back to the original query on failure.
+    query using deterministic rules (no LLM call). Falls back to the original
+    query if no rewriting is needed or possible.
     """
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self._llm = None  # Lazy — loaded on first use
+        self._llm = None  # Only used by decompose()
 
     def _get_llm(self) -> object:
-        """Lazily import and return the LLM loader to avoid circular imports."""
+        """Lazily import and return the LLM loader for decompose()."""
         if self._llm is None:
             from app.llm.qwen3_loader import get_qwen3_model  # noqa: PLC0415
+
             self._llm = get_qwen3_model()
         return self._llm
+
+    # ------------------------------------------------------------------
+    # Rule-based coreference resolution
+    # ------------------------------------------------------------------
 
     def rewrite(
         self,
@@ -88,12 +127,13 @@ class QueryRewriter:
         history: list[dict[str, str]] | None = None,
     ) -> str:
         """
-        Rewrite the query using conversation history.
+        Rewrite *query* by resolving pronouns against conversation history.
 
         Args:
-            query: The user's latest message (may contain pronouns/references).
-            history: List of recent conversation turns: [{"role": "user"|"assistant", "content": "..."}]
-                     Most recent turn LAST. Truncated to `retrieval_max_history_turns`.
+            query: The user's latest message (may contain pronouns).
+            history: List of recent conversation turns:
+                     ``[{"role": "user"|"assistant", "content": "..."}]``
+                     Most recent turn LAST.
 
         Returns:
             A self-contained, standalone query string.
@@ -106,107 +146,83 @@ class QueryRewriter:
 
         # Truncate history to configured depth
         max_turns = self.settings.retrieval_max_history_turns
-        history = history[-max_turns * 2:]  # Each turn = 2 items (user + assistant)
+        history = history[-max_turns * 2:]
 
-        # If no meaningful history, skip rewriting
         if not history:
-            logger.debug("query_rewrite_skipped_no_history", query_len=len(query))
+            logger.debug("query_rewrite_skipped_no_history")
             return query
 
-        try:
-            prompt = _build_rewrite_prompt(query, history)
-            llm = self._get_llm()
-
-            logger.debug("query_rewrite_start", original_query=query[:100])
-
-            # Generate a short rewrite — max 128 tokens is sufficient
-            rewritten = llm.generate_text(
-                prompt=prompt,
-                max_new_tokens=128,
-                temperature=0.05,
-                do_sample=False,
-            )
-
-            rewritten = self._clean_output(rewritten)
-
-            if not rewritten or len(rewritten) < 5:
-                logger.warning("query_rewrite_empty_output", original=query)
-                return query
-
-            logger.info(
-                "query_rewritten",
-                original=query[:100],
-                rewritten=rewritten[:100],
-            )
-            return rewritten
-
-        except Exception as exc:
-            # NEVER let rewriter failure stall the pipeline
-            logger.warning(
-                "query_rewrite_failed_using_original",
-                error=str(exc),
-                original_query=query[:100],
-            )
+        # Quick scan — skip LLM-free path if no pronoun present
+        if not _contains_pronoun(query):
+            logger.debug("query_rewrite_no_pronoun")
             return query
 
-    def _clean_output(self, text: str) -> str:
-        """Strip formatting artifacts from the LLM output."""
-        text = text.strip()
-        # Remove leading quotes
-        text = re.sub(r'^["\']|["\']$', "", text)
-        # Remove "Rewritten Query:" or similar prefixes
-        text = re.sub(
-            r'^(rewritten\s+(?:standalone\s+)?query\s*:?\s*)',
-            "",
-            text,
-            flags=re.IGNORECASE,
+        # Find the last user message in history (the one before this query)
+        previous_user_query: str | None = None
+        for turn in reversed(history):
+            if turn.get("role") == "user":
+                previous_user_query = turn.get("content", "")
+                break
+
+        topic = _extract_topic(previous_user_query) if previous_user_query else None
+
+        if not topic:
+            logger.debug("query_rewrite_no_topic")
+            return query
+
+        rewritten = _resolve_pronouns(query, topic)
+
+        logger.info(
+            "query_rewritten",
+            original=query[:100],
+            rewritten=rewritten[:100],
+            topic=topic,
         )
-        return text.strip()
+        return rewritten
+
+    # ------------------------------------------------------------------
+    # LLM-based query decomposition  (kept for compound queries)
+    # ------------------------------------------------------------------
 
     def decompose(self, query: str) -> list[str]:
         """
-        Decompose a compound query containing multiple distinct topics/intents
-        into separate, independent search queries. Returns [query] if simple.
+        Decompose a compound query containing multiple distinct intents
+        into separate, independent search queries. Returns ``[query]`` for
+        simple single-intent queries.
         """
         if not self.settings.retrieval_query_rewrite:
             return [query]
 
         # Fast-path: skip LLM call for simple, single-intent queries
-        # Only call LLM if query contains conjunctions that may join distinct intents
-        compound_indicators = [" and also ", " as well as ", " additionally ", " moreover "]
+        compound_indicators = [
+            " and also ", " as well as ", " additionally ", " moreover ",
+        ]
         query_lower = query.lower()
         is_compound = any(ind in query_lower for ind in compound_indicators)
-        # Also check for multiple question marks (likely multiple questions)
         is_compound = is_compound or query.count("?") > 1
 
         if not is_compound:
-            logger.debug("query_decomposition_skipped_simple_query", query_len=len(query))
+            logger.debug("query_decomposition_skipped_simple_query")
             return [query]
 
         try:
-            prompt = (
-                f"<|im_start|>system\n{_DECOMPOSE_SYSTEM_PROMPT}<|im_end|>\n"
-                f"<|im_start|>user\nQuery: {query}\n\nDecomposed Queries:<|im_end|>\n"
-                f"<|im_start|>assistant\n"
-            )
             llm = self._get_llm()
             output = llm.generate_text(
-                prompt=prompt,
+                prompt=f"Query: {query}\n\nDecomposed Queries:",
+                system_prompt=_DECOMPOSE_SYSTEM_PROMPT,
                 max_new_tokens=256,
                 temperature=0.05,
                 do_sample=False,
             )
 
-            sub_queries = []
+            sub_queries: list[str] = []
             for line in output.strip().splitlines():
                 line = line.strip()
                 if not line:
                     continue
-                # Skip XML/HTML tags (e.g. <think>, </think>)
-                if re.match(r'^</?[\w]+>$', line):
+                if re.match(r"^</?[\w]+>$", line):
                     continue
-                # Match numbered lists (e.g., "1. Query Text" or "2) Query Text")
-                match = re.match(r'^\d+[.)]\s*(.*)', line)
+                match = re.match(r"^\d+[.)]\s*(.*)", line)
                 if match:
                     q = match.group(1).strip()
                 else:
@@ -217,7 +233,11 @@ class QueryRewriter:
             if not sub_queries:
                 return [query]
 
-            logger.info("query_decomposed", original=query, sub_queries=sub_queries)
+            logger.info(
+                "query_decomposed",
+                original=query,
+                sub_queries=sub_queries,
+            )
             return sub_queries
 
         except Exception as exc:
@@ -242,4 +262,3 @@ Rules:
 3. Every output query must be a complete, standalone question/phrase with all context intact.
 4. Output each query on a new line, numbered (e.g. 1. query1 \n 2. query2).
 5. If no decomposition is needed, output only the original query on a single line with no numbering."""
-

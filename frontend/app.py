@@ -67,6 +67,7 @@ for idx, (name, info) in enumerate(components.items()):
 st.markdown("### Navigation")
 pages = [
     ("💬 Chat", "Chat", "Have a conversation"),
+    ("📜 History", "History", "View past session summaries"),
     ("📈 Analytics", "Analytics", "View performance metrics"),
     ("📂 Documents", "Documents", "Browse indexed documents"),
     ("⚙️ Settings", "Settings", "Configure the app"),

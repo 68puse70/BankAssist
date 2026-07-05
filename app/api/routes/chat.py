@@ -47,9 +47,10 @@ class ChatRequest(BaseModel):
 class CitationModel(BaseModel):
     source_number: int
     doc_title: str
-    section: str
-    page: int
-    url: str
+    section_path: str
+    page_number: int
+    source_url: str
+    snippet: str = ""
 
 
 class ChatResponse(BaseModel):
@@ -119,9 +120,10 @@ async def chat_endpoint(
                 CitationModel(
                     source_number=cite.source_number,
                     doc_title=cite.doc_title,
-                    section=cite.section_path,
-                    page=cite.page_number,
-                    url=cite.source_url,
+                    section_path=cite.section_path,
+                    page_number=cite.page_number,
+                    source_url=cite.source_url,
+                    snippet=cite.snippet,
                 )
             )
 
@@ -221,9 +223,10 @@ async def stream_generator(
                         {
                             "source_number": c.source_number,
                             "doc_title": c.doc_title,
-                            "section": c.section_path,
-                            "page": c.page_number,
-                            "url": c.source_url,
+                            "section_path": c.section_path,
+                            "page_number": c.page_number,
+                            "source_url": c.source_url,
+                            "snippet": c.snippet,
                         }
                         for c in state.get("citations", [])
                     ],

@@ -161,7 +161,7 @@ vectordb:
 retrieval:
   # Stage 1: Query rewriting
   query_rewrite:
-    enabled: false
+    enabled: true
     max_history_turns: 5
 
   # Stage 2: Multi-query
