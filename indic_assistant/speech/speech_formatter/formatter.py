@@ -6,8 +6,19 @@ from indic_assistant.speech.speech_formatter import cleanup, numbers, banking, s
 from indic_assistant.speech.speech_formatter.languages.english import EnglishModule
 from indic_assistant.speech.speech_formatter.languages.hindi import HindiModule
 from indic_assistant.speech.speech_formatter.languages.marathi import MarathiModule
+from indic_assistant.speech.speech_formatter.languages.bengali import BengaliModule
+from indic_assistant.speech.speech_formatter.languages.gujarati import GujaratiModule
+from indic_assistant.speech.speech_formatter.languages.punjabi import PunjabiModule
+from indic_assistant.speech.speech_formatter.languages.tamil import TamilModule
+from indic_assistant.speech.speech_formatter.languages.telugu import TeluguModule
+from indic_assistant.speech.speech_formatter.languages.kannada import KannadaModule
+from indic_assistant.speech.speech_formatter.languages.malayalam import MalayalamModule
 
-LanguageRegistry.register(EnglishModule(), HindiModule(), MarathiModule())
+LanguageRegistry.register(
+    EnglishModule(), HindiModule(), MarathiModule(),
+    BengaliModule(), GujaratiModule(), PunjabiModule(),
+    TamilModule(), TeluguModule(), KannadaModule(), MalayalamModule(),
+)
 
 
 def format_for_tts(

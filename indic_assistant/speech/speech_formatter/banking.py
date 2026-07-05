@@ -30,12 +30,15 @@ class ProtectionRegistry:
 IDENTIFIER_PATTERNS: ClassVar[list[re.Pattern]] = [
     re.compile(r'\bOTP\b.*?(\d{4,8})\b', re.IGNORECASE | re.DOTALL),
     re.compile(
-        r'\b(?:मोबाइल|मोबाइल\s*नंबर|Mobile|Phone|mobile|phone)\b.*?'
+        r'\b(?:मोबाइल|मोबाइल\s*नंबर|Mobile|Phone|mobile|phone|'
+        r'மொபைல்|మొబైల్|ಮೊಬೈಲ್|മൊബൈൽ)\b.*?'
         r'(\d{10})\b',
         re.IGNORECASE | re.DOTALL,
     ),
     re.compile(
-        r'\b(?:अकाउंट|account|Account|खाता|खाते)\s*(?:नंबर|number|no)?\b.*?'
+        r'\b(?:अकाउंट|account|Account|खाता|खाते|'
+        r'கணக்கு|ఖాతా|ಖಾತೆ|അക്കൗണ്ട്)'
+        r'\s*(?:नंबर|number|no)?\b.*?'
         r'(\d{9,18})\b',
         re.IGNORECASE | re.DOTALL,
     ),
@@ -48,17 +51,20 @@ IDENTIFIER_PATTERNS: ClassVar[list[re.Pattern]] = [
         re.IGNORECASE | re.DOTALL,
     ),
     re.compile(
-        r'\b(?:कार्ड|card|Card|डेबिट|debit|Debit|क्रेडिट|credit|Credit)'
+        r'\b(?:कार्ड|card|Card|डेबिट|debit|Debit|क्रेडिट|credit|Credit|'
+        r'அட்டை|కార్డు|ಕಾರ್ಡ್|കാർഡ്)'
         r'\s*(?:नंबर|number|no)?\b.*?(\d{16})\b',
         re.IGNORECASE | re.DOTALL,
     ),
     re.compile(
-        r'\b(?:रिफरेंस|reference|Reference|रेफरेंस)'
+        r'\b(?:रिफरेंस|reference|Reference|रेफरेंस|'
+        r'குறிப்பு|రిఫరెన్స్|ಉಲ್ಲೇಖ|റഫറൻസ്)'
         r'\s*(?:नंबर|number|no)?\b.*?([A-Za-z0-9]{8,20})\b',
         re.IGNORECASE | re.DOTALL,
     ),
     re.compile(
-        r'\b(?:सीआईएफ|customer\s*id|CIF|कस्टमर)'
+        r'\b(?:सीआईएफ|customer\s*id|CIF|कस्टमर|'
+        r'வாடிக்கையாளர்|వినియోగదారు|ಗ್ರಾಹಕ|ഉപഭോക്താവ്)'
         r'\s*(?:नंबर|number|no)?\b.*?(\d{8,12})\b',
         re.IGNORECASE | re.DOTALL,
     ),
