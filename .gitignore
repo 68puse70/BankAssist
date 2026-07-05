@@ -63,6 +63,7 @@ bank_data/
 
 # Large ML Models & Fine-Tuning Checkpoints / Event logs
 fine tuned qwen/
+notebooks/
 **/checkpoint-*/
 *.bin
 *.pt
@@ -74,6 +75,19 @@ training_log.jsonl
 # Logs and Debug files
 *.log
 ingest_debug_output.txt
+streamlit_debug.log
+
+# Standalone test/benchmark scripts
+ASRtest.py
+app_rag_test.py
+benchmark_stt_translation.py
+benchmark_results.csv
+test_tts_quick.py
+indic_tts_final.py
+
+# Planning / working notes
+implementation_plan.md
+task.md
 
 # OS-specific files
 .DS_Store
@@ -83,3 +97,4 @@ Thumbs.db
 *.m4a
 *.mp3
 *.wav
+test_output.wav
