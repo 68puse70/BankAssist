@@ -31,7 +31,7 @@ class TTSEngine:
         
         try:
             dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-            attn = "sdpa" if torch.cuda.is_available() else "eager"
+            attn = "eager"
             self.model = ParlerTTSForConditionalGeneration.from_pretrained(
                 self.model_name,
                 attn_implementation=attn,
@@ -277,7 +277,8 @@ class TTSEngine:
                         attention_mask=desc_inputs.attention_mask,
                         prompt_input_ids=prompt_inputs.input_ids,
                         prompt_attention_mask=prompt_inputs.attention_mask,
-                        do_sample=False,
+                        do_sample=True,
+                        temperature=1.0,
                         return_dict_in_generate=True,
                     )
                 

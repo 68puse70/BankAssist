@@ -86,7 +86,7 @@ class RemoteLLM:
                 f"{self.base_url}/chat/completions",
                 headers=self._build_headers(),
                 json=payload,
-                timeout=120,
+                timeout=240,
             )
             resp.raise_for_status()
             data = resp.json()
@@ -127,7 +127,7 @@ class RemoteLLM:
                 headers=self._build_headers(),
                 json=payload,
                 stream=True,
-                timeout=180,
+                timeout=240,
             )
             resp.raise_for_status()
 

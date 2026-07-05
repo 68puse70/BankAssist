@@ -57,7 +57,12 @@ class BankAssistAPI:
                 json=payload,
                 timeout=300,
             )
-            r.raise_for_status()
+            if not r.ok:
+                try:
+                    detail = r.json().get("detail", r.text)
+                except Exception:
+                    detail = r.text
+                return {"error": f"API request failed ({r.status_code}): {detail[:500]}"}
             return r.json()
         except requests.RequestException as e:
             return {"error": f"API request failed: {e}"}
@@ -187,7 +192,7 @@ def init_session_state():
     if "theme" not in st.session_state:
         st.session_state.theme = "light"
     if "language" not in st.session_state:
-        st.session_state.language = "en"
+        st.session_state.language = "hi"
     if "pipeline_status" not in st.session_state:
         st.session_state.pipeline_status = {}
     if "last_metrics" not in st.session_state:

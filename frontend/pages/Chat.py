@@ -120,13 +120,25 @@ def drain_result_queue(src_lang="hi"):
                         "submitted": False,
                     })
                 elif tp == "transcription":
+                    st.session_state.latest_transcription = item["text"]
+                    st.session_state.all_transcriptions.append({
+                        "time": time.strftime("%H:%M:%S"),
+                        "segment_id": item["segment_id"],
+                        "text": item["text"],
+                    })
+                    st.session_state.drain_counter += 1
+                    print(f"[DRAIN] transcription seg={item['segment_id']} text='{item['text'][:60]}'")
                     for seg in st.session_state.audio_segments:
                         if seg["segment_id"] == item["segment_id"]:
                             seg["text"] = item["text"]
-                            eng = get_translator().translate_to_english(item["text"], src_lang)
+                            try:
+                                eng = get_translator().translate_to_english(item["text"], src_lang)
+                                seg["translation_fallback"] = get_translator().used_fallback()
+                            except Exception:
+                                eng = item["text"]
+                                seg["translation_fallback"] = True
                             seg["english_text"] = eng
                             seg["edited_text"] = eng
-                            seg["translation_fallback"] = get_translator().used_fallback()
                             break
                 elif tp == "barge_in":
                     st.session_state.tts_version += 1
@@ -154,20 +166,25 @@ def strip_markdown(text: str) -> str:
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
-def synthesize_audio_to_file(tts_engine, text: str, speaker_desc: str, output_path: str) -> bool:
+def synthesize_audio_to_file(tts_engine, text: str, speaker_desc: str, output_path: str) -> tuple[bool, bytes | None]:
     audio_chunks = []
     def collect_callback(chunk):
         audio_chunks.append(chunk)
     tts_engine.generate_streaming(text, speaker_desc, collect_callback)
     if audio_chunks:
         full_audio = np.concatenate(audio_chunks)
+        print(f"[TTS] audio shape={full_audio.shape} dtype={full_audio.dtype} "
+              f"min={full_audio.min():.4f} max={full_audio.max():.4f} "
+              f"mean={full_audio.mean():.4f} std={full_audio.std():.4f}")
         if np.issubdtype(full_audio.dtype, np.floating):
             max_val = np.max(np.abs(full_audio))
             if max_val > 0:
                 full_audio = (full_audio / max_val) * 32767
         wavfile.write(output_path, tts_engine.sampling_rate, full_audio.astype(np.int16))
-        return True
-    return False
+        with open(output_path, "rb") as f:
+            audio_bytes = f.read()
+        return True, audio_bytes
+    return False, None
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +223,12 @@ if "pending_submit" not in st.session_state:
     st.session_state.pending_submit = None
 if "retry_segment_id" not in st.session_state:
     st.session_state.retry_segment_id = None
+if "latest_transcription" not in st.session_state:
+    st.session_state.latest_transcription = None
+if "all_transcriptions" not in st.session_state:
+    st.session_state.all_transcriptions = []
+if "drain_counter" not in st.session_state:
+    st.session_state.drain_counter = 0
 
 # --- Input Mode ---
 input_type = st.radio(
@@ -298,6 +321,8 @@ elif input_type == "Live Microphone":
                 st.write(f"  Seg {i}: {status} — text={'yes' if s['text'] else 'no'}, eng={'yes' if s.get('edited_text') else 'no'}")
         st.write(f"**VAD loaded:** {'✅' if st.session_state.get('vad') else '❌'}")
         st.write(f"**Mic state:** {'🔊 ON' if st.session_state.mic_on else '🔇 OFF'}")
+        st.write(f"**Drain counter:** {st.session_state.drain_counter}")
+        st.write(f"**Audio events in queue:** {st.session_state.result_queue.qsize() if st.session_state.result_queue else 0}")
 
     drain_result_queue(src_lang)
 
@@ -323,61 +348,73 @@ elif input_type == "Live Microphone":
                 break
         drain_result_queue(src_lang)
 
+    # ------------------------------------------------------------------
+    # LATEST TRANSCRIPTION — always visible, independent of segment UI
+    # ------------------------------------------------------------------
+    if st.session_state.get("latest_transcription"):
+        st.markdown(
+            f"<div style='padding:10px 15px; background:#f0f8ff; border-left:4px solid #1976d2; "
+            f"border-radius:4px; margin:10px 0;'>"
+            f"🎤 <strong>Latest Transcription:</strong> "
+            f"<span style='font-size:1.1em;'>{st.session_state.latest_transcription}</span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
     # Audio segments management
     if st.session_state.audio_segments:
         st.markdown(f"### Recorded Audio ({len(st.session_state.audio_segments)} segment(s))")
         for seg in st.session_state.audio_segments:
-            if seg["submitted"]:
-                with st.container():
-                    st.audio(seg["audio_wav"], format="audio/wav")
-                    orig = seg["text"] or "(no text)"
-                    eng = seg.get("edited_text") or seg.get("english_text") or "(no translation)"
-                    fb = seg.get("translation_fallback", False)
-                    label = "⚠️ via MyMemory" if fb else "✅ via Google"
-                    st.markdown(f"🎤 **Original:** {orig}")
-                    st.markdown(f"🔠 **English:** {eng}")
-                    st.markdown(f"{label} — ✅ Submitted")
-                continue
             with st.container():
                 st.audio(seg["audio_wav"], format="audio/wav")
-                if seg["text"] is None:
-                    col_spinner, col_discard = st.columns([3, 1])
-                    with col_spinner:
-                        st.info("⏳ Transcribing...")
-                    with col_discard:
-                        if st.button("🗑 Discard", key=f"seg_{seg['segment_id']}_discard"):
-                            st.session_state.audio_segments.remove(seg)
-                            st.rerun()
-                else:
-                    st.markdown(f"🎤 **Original:** {seg['text']}")
-                    eng_text = seg.get("english_text") or seg["text"]
-                    edited = st.text_area(
-                        "English Transcript",
-                        value=seg.get("edited_text", eng_text),
-                        key=f"seg_{seg['segment_id']}_text",
-                        height=70,
-                        label_visibility="collapsed",
-                    )
-                    seg["edited_text"] = edited
+                text = seg.get("text") or ""
+                eng = seg.get("edited_text") or seg.get("english_text") or ""
+                submitted = seg.get("submitted", False)
+
+                if submitted:
+                    st.markdown(f"🎤 **Original:** {text}" if text else "🎤 *waiting for transcription...*")
+                    st.markdown(f"🔠 **English:** {eng}" if eng else "")
                     fb = seg.get("translation_fallback", False)
-                    if fb:
-                        st.caption("⚠️ Translation via MyMemory (Google was unavailable)")
+                    label = "⚠️ via MyMemory" if fb else "✅ via Google"
+                    st.markdown(f"{label} — ✅ Submitted")
+                else:
+                    if not text:
+                        col_spinner, col_discard = st.columns([3, 1])
+                        with col_spinner:
+                            st.info("⏳ Transcribing...")
+                        with col_discard:
+                            if st.button("🗑 Discard", key=f"seg_{seg['segment_id']}_discard"):
+                                st.session_state.audio_segments.remove(seg)
+                                st.rerun()
                     else:
-                        st.caption("✅ Translation via Google")
-                    col_btn1, col_btn2, col_btn3 = st.columns([1, 1, 1])
-                    with col_btn1:
-                        if st.button("📨 Send", key=f"seg_{seg['segment_id']}_send", use_container_width=True):
-                            st.session_state.pending_submit = edited
-                            seg["submitted"] = True
-                            st.rerun()
-                    with col_btn2:
-                        if st.button("🔄 Retry STT", key=f"seg_{seg['segment_id']}_retry", use_container_width=True):
-                            st.session_state.retry_segment_id = seg["segment_id"]
-                            st.rerun()
-                    with col_btn3:
-                        if st.button("🗑 Delete", key=f"seg_{seg['segment_id']}_del", use_container_width=True):
-                            st.session_state.audio_segments.remove(seg)
-                            st.rerun()
+                        st.markdown(f"🎤 **Original:** {text}")
+                        edited = st.text_area(
+                            "English Transcript",
+                            value=eng or text,
+                            key=f"seg_{seg['segment_id']}_text",
+                            height=70,
+                            label_visibility="collapsed",
+                        )
+                        seg["edited_text"] = edited
+                        fb = seg.get("translation_fallback", False)
+                        if fb:
+                            st.caption("⚠️ Translation via MyMemory (Google was unavailable)")
+                        else:
+                            st.caption("✅ Translation via Google")
+                        col_btn1, col_btn2, col_btn3 = st.columns([1, 1, 1])
+                        with col_btn1:
+                            if st.button("📨 Send", key=f"seg_{seg['segment_id']}_send", use_container_width=True):
+                                st.session_state.pending_submit = edited
+                                seg["submitted"] = True
+                                st.rerun()
+                        with col_btn2:
+                            if st.button("🔄 Retry STT", key=f"seg_{seg['segment_id']}_retry", use_container_width=True):
+                                st.session_state.retry_segment_id = seg["segment_id"]
+                                st.rerun()
+                        with col_btn3:
+                            if st.button("🗑 Delete", key=f"seg_{seg['segment_id']}_del", use_container_width=True):
+                                st.session_state.audio_segments.remove(seg)
+                                st.rerun()
 
     # Show persistent RAG errors (survives st.rerun)
     if st.session_state.get("_last_rag_error"):
@@ -405,14 +442,7 @@ elif input_type == "Live Microphone":
         user_input_text = st.session_state.pending_submit
         st.session_state.pending_submit = None
         query_submitted = True
-
-    # Poll the transcription queue every 1s while mic is on
-    if input_type == "Live Microphone" and st.session_state.mic_on and not query_submitted:
-        now = time.time()
-        last = st.session_state.get("_last_mic_rerun", 0)
-        if now - last >= 1.0:
-            st.session_state._last_mic_rerun = now
-            st.rerun()
+        st.session_state._pending_english = user_input_text
 
 
 # ===================================================================
@@ -425,9 +455,13 @@ if query_submitted:
     }
 
     # Store user message
+    original = st.session_state.get("latest_transcription", "")
+    display_content = user_input_text
+    if original and original != user_input_text:
+        display_content = f"🗣 {original}\n\n🔤 {user_input_text}"
     st.session_state.messages.append({
         "role": "user",
-        "content": user_input_text,
+        "content": display_content,
         "timestamp": time.strftime("%H:%M:%S"),
     })
 
@@ -496,6 +530,8 @@ if query_submitted:
         citations = []
         latency = 0.0
         translated_response = ""
+        tts_success = False
+        audio_bytes = None
 
         if not pipeline_aborted:
             st.info("⏳ Querying RAG system...")
@@ -575,7 +611,6 @@ if query_submitted:
                 with pipeline_ph:
                     render_pipeline(st.session_state.pipeline_status)
 
-                st.subheader("Voice Playback")
                 with st.spinner("Synthesizing speech response..."):
                     try:
                         tts_engine = get_tts_engine()
@@ -591,11 +626,8 @@ if query_submitted:
                         audio_out_path = os.path.join(temp_dir, f"response_{st.session_state.session_id}.wav")
 
                         if not check_barge_in():
-                            success = synthesize_audio_to_file(tts_engine, speech_text, speaker_desc, audio_out_path)
-                            if success:
-                                with open(audio_out_path, "rb") as f:
-                                    audio_bytes = f.read()
-                                st.audio(audio_bytes, format="audio/wav")
+                            tts_success, audio_bytes = synthesize_audio_to_file(tts_engine, speech_text, speaker_desc, audio_out_path)
+                            if tts_success:
                                 st.success("Voice response synthesized successfully!")
                             else:
                                 st.error("Failed to synthesize speech.")
@@ -616,6 +648,7 @@ if query_submitted:
     assistant_msg = {
         "role": "assistant",
         "content": translated_response or rag_response,
+        "audio": audio_bytes if tts_success else None,
         "timestamp": time.strftime("%H:%M:%S"),
         "extra": {
             "citations": citations,
@@ -639,7 +672,7 @@ if query_submitted:
         },
         "citations": citations,
     })
-    st.rerun()
+    st.session_state._pipeline_completed_at = time.time()
 
 # ===================================================================
 # Display Chat Messages
@@ -654,6 +687,22 @@ if st.session_state.messages:
     last_msg = st.session_state.messages[-1]
     if last_msg.get("role") == "assistant":
         extra = last_msg.get("extra", {})
+        audio_data = last_msg.get("audio")
+        if audio_data:
+            st.markdown("---")
+            st.subheader("🔊 Voice Response")
+            col1, col2 = st.columns([3, 1])
+            with col1:
+                st.audio(audio_data, format="audio/wav")
+            with col2:
+                st.download_button(
+                    "💾 Download Audio",
+                    data=audio_data,
+                    file_name="response.wav",
+                    mime="audio/wav",
+                    use_container_width=True,
+                    key="dl_audio",
+                )
         if extra.get("citations"):
             with st.expander("🔎 Retrieval Explorer", expanded=False):
                 render_retrieval_explorer(
@@ -664,4 +713,23 @@ if st.session_state.messages:
             with st.expander("📊 Pipeline Details", expanded=False):
                 render_intermediate_results(extra["intermediate_results"])
 
+# ===================================================================
+# TRANSCRIPTION LOG — bulletproof display at page bottom
+# ===================================================================
+if st.session_state.all_transcriptions:
+    with st.expander("📋 Full Transcription Log (all segments)", expanded=True):
+        for tx in st.session_state.all_transcriptions:
+            st.code(f"[{tx['time']}] Seg {tx['segment_id']}: {tx['text']}", language="text")
+
 st.markdown("</div>", unsafe_allow_html=True)
+
+# Poll the transcription queue every 1s while mic is on.
+# Placed at the bottom so the full page (header, messages, audio) is
+# rendered before the sleep blocks the script.
+# Cooldown: after a pipeline completes, wait 6s before resuming poll
+# so the user has time to play the audio without interruption.
+if input_type == "Live Microphone" and st.session_state.mic_on and not query_submitted:
+    last_done = st.session_state.get("_pipeline_completed_at", 0.0)
+    if time.time() - last_done > 6.0:
+        time.sleep(1.0)
+        st.rerun()
