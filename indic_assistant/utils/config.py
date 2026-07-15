@@ -29,7 +29,10 @@ class Config:
     # VAD Settings
     VAD_SAMPLING_RATE = 16000
     VAD_FRAME_SIZE = 512  # ms frame sizes depend on VAD (for silero, 512 samples at 16khz = 32ms)
-    VAD_THRESHOLD = float(os.getenv("VAD_THRESHOLD", "0.5"))
+    VAD_THRESHOLD = float(os.getenv("VAD_THRESHOLD", "0.3"))
+    VAD_MIN_SILENCE_MS = int(os.getenv("VAD_MIN_SILENCE_MS", "800"))
+    VAD_MIN_SPEECH_MS = int(os.getenv("VAD_MIN_SPEECH_MS", "250"))
+    VAD_MAX_SPEECH_S = int(os.getenv("VAD_MAX_SPEECH_S", "30"))
 
     # LLM Settings
     LLM_PROVIDER = os.getenv("LLM_PROVIDER", "transformers-local")  # options: gemini, openai, ollama, openai-compatible, transformers-local, mockup
@@ -49,6 +52,11 @@ class Config:
     RAG_INTEGRATION_MODE = os.getenv("RAG_INTEGRATION_MODE", "api")  # options: api, python
     RAG_API_URL = os.getenv("RAG_API_URL", "http://localhost:8000/api/v1")
     RAG_USER_ID = os.getenv("RAG_USER_ID", "voice_customer_101")
+
+    # Live Voice Mode Settings
+    LIVE_MODE_ENABLED = os.getenv("LIVE_MODE_ENABLED", "false").lower() == "true"
+    LIVE_MODE_LANGUAGE = os.getenv("LIVE_MODE_LANGUAGE", "hi")
+    LIVE_MODE_SPEAKER = os.getenv("LIVE_MODE_SPEAKER", "Rohit")
 
     @classmethod
     def validate(cls):
