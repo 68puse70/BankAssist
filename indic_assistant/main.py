@@ -2,10 +2,10 @@ import re
 import time
 import uuid
 import sys
-import numpy as np
-import traceback
-import torch
+import argparse
 import requests
+import traceback
+import numpy as np
 from typing import Optional
 from pathlib import Path
 
@@ -19,14 +19,13 @@ if sys.platform.startswith("win"):
 
 from indic_assistant.utils.config import Config
 from indic_assistant.utils.logger import logger
-from indic_assistant.speech.microphone import MicrophoneStream
-from indic_assistant.speech.vad import VADManager
-from indic_assistant.speech.stt import SpeechToText
 from indic_assistant.translation.translator import Translator
 from indic_assistant.utils.audio import AudioPlayer
 from indic_assistant.tts.factory import get_tts_engine
 from indic_assistant.memory.manager import MemoryManager
 from indic_assistant.storage.db import DatabaseManager
+from indic_assistant.conversation.voice_loop import VoiceConversationLoop
+
 
 def strip_markdown(text: str) -> str:
     text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
@@ -46,6 +45,7 @@ def strip_markdown(text: str) -> str:
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
+
 # Mapping of speaker names to optimal descriptive prompts
 SPEAKER_DESCRIPTIONS = {
     "Rohit": "Rohit speaks Hindi at a moderate pace with a clear Indian accent and monotone tone. The recording is very high quality with no background noise.",
@@ -54,6 +54,7 @@ SPEAKER_DESCRIPTIONS = {
     "Karan": "Karan speaks Hindi with a clear Indian accent in an engaging, high-pitched voice at a slightly faster pace than normal. The recording is very high quality with no background noise.",
     "Sushma": "Sushma speaks Hindi with a clear Indian accent in a soft, warm voice at a slightly faster pace than normal. The recording is very close with no background noise.",
 }
+
 
 class MultilingualAssistant:
     """Core orchestrator for the Multilingual AI Voice Assistant."""
@@ -72,15 +73,6 @@ class MultilingualAssistant:
         # Audio Player (Playback)
         self.player = AudioPlayer(channels=1, sample_rate=self.tts.sampling_rate)
         
-        # STT Engine
-        self.stt = SpeechToText()
-        
-        # VAD Manager
-        self.vad = VADManager(threshold=Config.VAD_THRESHOLD)
-        
-        # Microphone input stream (16kHz for VAD/STT)
-        self.mic = MicrophoneStream(rate=Config.VAD_SAMPLING_RATE)
-        
         # Cache speaker details
         self.speaker_desc = SPEAKER_DESCRIPTIONS.get(Config.TTS_SPEAKER, SPEAKER_DESCRIPTIONS["Rohit"])
         self.target_lang = Config.TTS_LANGUAGE
@@ -97,74 +89,47 @@ class MultilingualAssistant:
                 logger.info(f"RAG voice integration enabled using API mode: {Config.RAG_API_URL}")
 
     def run(self):
-        """Starts the main assistant orchestrator loop."""
+        """Starts the main assistant orchestrator loop (text input)."""
         logger.info(f"=== Starting Multilingual Voice Assistant [Session ID: {self.session_id}] ===")
         print("\n=======================================================")
         print("Multilingual AI Voice Assistant is Ready.")
         print(f"Target Language: {self.target_lang.upper()} (Speaker: {Config.TTS_SPEAKER})")
-        print("Speak into your microphone. Press Ctrl+C or type 'exit' to quit.")
+        print("Type your question and press Enter. Type 'exit' to quit.")
         print("=======================================================\n")
         
         self.db.start_session(self.session_id)
-        self.mic.start()
         
         try:
-            # We iterate over microphone audio chunks in a loop
-            for chunk in self.mic.get_audio_chunks():
-                # 1. Skip VAD checks and discard mic input while assistant is speaking to prevent echo feedback loop
-                if self.player.is_playing:
-                    self.vad.reset()
+            while True:
+                try:
+                    user_input = input(f"\nUser [{self.source_lang}] (or English): ")
+                except (KeyboardInterrupt, EOFError):
+                    break
+                if user_input.strip().lower() == "exit":
+                    break
+                if not user_input.strip():
                     continue
+                self.process_turn(user_input.strip())
 
-                # 2. Regular VAD processing when assistant is silent
-                speech_segment = self.vad.process_chunk(chunk)
-                if speech_segment is not None:
-                    # User finished a sentence, process it
-                    self.process_turn(speech_segment)
-
-        except KeyboardInterrupt:
-            logger.info("Keyboard interrupt received.")
         except Exception as e:
             logger.error(f"Unexpected error in main orchestrator loop: {e}")
             logger.error(traceback.format_exc())
         finally:
             self.shutdown()
 
-    def check_barge_in_chunk(self, chunk: bytes) -> bool:
-        """Lightweight check to see if incoming audio chunk indicates speech during playback."""
-        # Standard format is PCM16 (2 bytes per sample)
-        # We perform simple energy check first (faster than running full VAD model on every single small chunk during playback)
-        audio_data = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
-        energy = np.sqrt(np.mean(audio_data**2))
-        
-        # If energy is high, confirm with Silero VAD
-        if energy > 0.03: 
-            tensor_chunk = torch.from_numpy(audio_data).to(self.vad.device)
-            with torch.no_grad():
-                prob = self.vad.model(tensor_chunk, self.vad.sampling_rate).item()
-            return prob > self.vad.threshold
-        return False
-
-    def process_turn(self, speech_segment: np.ndarray):
-        """Processes one complete speech turn from user input to assistant speech response."""
+    def process_turn(self, original_text: str):
+        """Processes one complete interaction turn from text input to assistant speech response."""
         start_time = time.time()
         errors = None
         retries = 0
         
         # Fallback values
-        original_text = ""
         english_translation = ""
         llm_response = ""
         translated_response = ""
         confidence = None
 
         try:
-            # 1. Speech to Text
-            original_text = self.stt.transcribe(speech_segment, self.source_lang)
-            if not original_text.strip():
-                logger.info("Transcription was empty. Ignoring turn.")
-                return
-
             print(f"\nUser [{self.source_lang}]: {original_text}")
 
             # 2. Translate to English
@@ -228,7 +193,6 @@ class MultilingualAssistant:
             speech_text = format_for_tts(translated_response, language=self.target_lang)
 
             # 6. Playback: TTS Engine synthesis (streams chunks to play callback)
-            # This callback gets executed whenever a chunk of audio is ready
             def play_callback(audio_chunk):
                 self.player.play(audio_chunk)
 
@@ -255,15 +219,9 @@ class MultilingualAssistant:
             )
 
     def shutdown(self):
-        """Gracefully shuts down microphone, playback, and saves session summary on exit."""
+        """Gracefully shuts down playback and saves session summary on exit."""
         logger.info("Shutting down Assistant...")
         print("\nExiting Assistant...")
-        
-        # Stop recording
-        try:
-            self.mic.close()
-        except Exception:
-            pass
 
         # Stop playback
         try:
@@ -306,6 +264,52 @@ class MultilingualAssistant:
 
         logger.info("Assistant shutdown complete.")
 
+    def run_live(self, language: str = "hi", speaker: str = "Rohit"):
+        """Run live microphone conversation mode."""
+        logger.info(f"=== Starting Live Voice Conversation [Session ID: {self.session_id}] ===")
+        print("\n=======================================================")
+        print("Live Voice Conversation Mode")
+        print(f"Language: {language.upper()} | Speaker: {speaker}")
+        print("Speak into microphone. Press Ctrl+C to exit.")
+        print("=======================================================\n")
+        
+        # Override config for this session
+        Config.LIVE_MODE_LANGUAGE = language
+        Config.TTS_SPEAKER = speaker
+        
+        loop = VoiceConversationLoop(
+            language=language,
+            speaker=speaker,
+            rag_api_url=Config.RAG_API_URL,
+            user_id=Config.RAG_USER_ID,
+            session_id=self.session_id,
+        )
+        
+        # Set up callbacks for UI feedback
+        def on_turn_complete(turn_data: dict):
+            if turn_data.get("barge_in"):
+                print("\n>>> Barge-in detected! Continuing conversation...")
+            else:
+                print(f"\nAssistant: {turn_data.get('response', '')}")
+        
+        def on_barge_in():
+            print("\n>>> [Barge-in] User interrupted, listening...")
+        
+        loop.set_turn_complete_callback(on_turn_complete)
+        loop.set_barge_in_callback(on_barge_in)
+        
+        loop.run()
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Multilingual AI Voice Assistant")
+    parser.add_argument("--live", action="store_true", help="Live microphone conversation mode")
+    parser.add_argument("--lang", default="hi", help="Language code (hi, ta, te, kn, ml, mr, gu, bn, pa)")
+    parser.add_argument("--speaker", default="Rohit", help="TTS speaker (Rohit, Madhur, Aditi, Karan, Sushma)")
+    args = parser.parse_args()
+    
     assistant = MultilingualAssistant()
-    assistant.run()
+    if args.live:
+        assistant.run_live(language=args.lang, speaker=args.speaker)
+    else:
+        assistant.run()

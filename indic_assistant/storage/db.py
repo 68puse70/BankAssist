@@ -33,9 +33,16 @@ class DatabaseManager:
                     latency_ms REAL,
                     confidence REAL,
                     errors TEXT,
-                    retries INTEGER DEFAULT 0
+                    retries INTEGER DEFAULT 0,
+                    barge_in BOOLEAN DEFAULT FALSE
                 )
             """)
+            
+            # Migration: add barge_in column if not exists
+            try:
+                cursor.execute("ALTER TABLE interactions ADD COLUMN barge_in BOOLEAN DEFAULT FALSE")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
             
             # Create sessions table
             cursor.execute("""
@@ -78,7 +85,8 @@ class DatabaseManager:
         latency_ms: float,
         confidence: float = None,
         errors: str = None,
-        retries: int = 0
+        retries: int = 0,
+        barge_in: bool = False
     ):
         """Logs a single interaction turn."""
         timestamp = datetime.datetime.now().isoformat()
@@ -89,12 +97,12 @@ class DatabaseManager:
                     INSERT INTO interactions (
                         session_id, timestamp, original_text, english_translation, 
                         llm_prompt, llm_response, translated_response, 
-                        latency_ms, confidence, errors, retries
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        latency_ms, confidence, errors, retries, barge_in
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     session_id, timestamp, original_text, english_translation,
                     llm_prompt, llm_response, translated_response,
-                    latency_ms, confidence, errors, retries
+                    latency_ms, confidence, errors, retries, barge_in
                 ))
                 conn.commit()
                 logger.info("Log: Incremental interaction saved to database.")
