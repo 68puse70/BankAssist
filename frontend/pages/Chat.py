@@ -1,9 +1,7 @@
 import os
 import re
-import io
 import sys
 import time
-import queue
 import tempfile
 import uuid
 from pathlib import Path
@@ -14,7 +12,7 @@ import soundfile as sf
 import scipy.signal as signal
 import scipy.io.wavfile as wavfile
 import streamlit as st
-from streamlit_webrtc import webrtc_streamer, WebRtcMode
+
 
 st.set_page_config(
     page_title="Chat — BankAssist",
@@ -26,7 +24,11 @@ with open("frontend/assets/style.css") as f:
     st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 theme = st.session_state.get("theme", "light")
+<<<<<<< HEAD
 st.markdown(f'<style>:root {{ color-scheme: {theme}; }}</style>', unsafe_allow_html=True)
+=======
+st.markdown(f'<div data-theme="{theme}">', unsafe_allow_html=True)
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
 
 from frontend.components.header import render_header
 from frontend.components.sidebar import render_sidebar
@@ -34,7 +36,6 @@ from frontend.components.chat import render_chat_messages
 from frontend.components.pipeline import render_pipeline
 from frontend.components.retrieval import render_intermediate_results, render_retrieval_explorer
 from frontend.components.metrics import render_metric_cards
-from indic_assistant.speech.realtime_stt import RealtimeSTTProcessor
 from frontend.services.api import get_api, init_session_state
 
 SUPPORTED_LANGUAGES = {
@@ -85,6 +86,7 @@ def load_audio_for_stt(uploaded_file) -> np.ndarray:
         data = signal.resample(data, num_samples)
     return data.astype(np.float32)
 
+<<<<<<< HEAD
 def wav_bytes_to_audio_array(wav_bytes: bytes) -> np.ndarray:
     data, sr = sf.read(io.BytesIO(wav_bytes))
     if data.ndim > 1:
@@ -162,6 +164,8 @@ def drain_result_queue(src_lang="hi"):
     except queue.Empty:
         pass
 
+=======
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
 def strip_markdown(text: str) -> str:
     text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
     text = re.sub(r'__(.+?)__', r'\1', text)
@@ -186,9 +190,6 @@ def synthesize_audio_to_file(tts_engine, text: str, speaker_desc: str, output_pa
     tts_engine.generate_streaming(text, speaker_desc, collect_callback)
     if audio_chunks:
         full_audio = np.concatenate(audio_chunks)
-        print(f"[TTS] audio shape={full_audio.shape} dtype={full_audio.dtype} "
-              f"min={full_audio.min():.4f} max={full_audio.max():.4f} "
-              f"mean={full_audio.mean():.4f} std={full_audio.std():.4f}")
         if np.issubdtype(full_audio.dtype, np.floating):
             max_val = np.max(np.abs(full_audio))
             if max_val > 0:
@@ -201,7 +202,7 @@ def synthesize_audio_to_file(tts_engine, text: str, speaker_desc: str, output_pa
 
 
 # ---------------------------------------------------------------------------
-# Main
+# Initialize
 # ---------------------------------------------------------------------------
 init_session_state()
 render_header()
@@ -214,6 +215,7 @@ st.markdown(
 )
 
 api = get_api()
+<<<<<<< HEAD
 
 # --- State for mic/audio ---
 if "result_queue" not in st.session_state:
@@ -728,13 +730,20 @@ if query_submitted:
 
 # ===================================================================
 # Display Chat Messages
+=======
+src_lang = st.session_state.language
+
+# Additional state for TTS version tracking
+if "tts_version" not in st.session_state:
+    st.session_state.tts_version = 0
+
+# ===================================================================
+# Display Chat History
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
 # ===================================================================
 render_chat_messages(st.session_state.messages)
 
-if st.session_state.last_metrics:
-    st.markdown("---")
-    render_metric_cards(st.session_state.last_metrics)
-
+# Show latest audio response if available
 if st.session_state.messages:
     last_msg = st.session_state.messages[-1]
     if last_msg.get("role") == "assistant":
@@ -761,18 +770,251 @@ if st.session_state.messages:
                     extra["citations"],
                     confidence=extra.get("confidence"),
                 )
-        if extra.get("intermediate_results"):
-            with st.expander("📊 Pipeline Details", expanded=False):
-                render_intermediate_results(extra["intermediate_results"])
+
+if st.session_state.last_metrics:
+    st.markdown("---")
+    render_metric_cards(st.session_state.last_metrics)
 
 # ===================================================================
-# TRANSCRIPTION LOG — bulletproof display at page bottom
+# Input Area
 # ===================================================================
-if st.session_state.all_transcriptions:
-    with st.expander("📋 Full Transcription Log (all segments)", expanded=True):
-        for tx in st.session_state.all_transcriptions:
-            st.code(f"[{tx['time']}] Seg {tx['segment_id']}: {tx['text']}", language="text")
+st.divider()
 
+input_type = st.radio(
+    "Choose Input Method",
+    ["Text Input", "Voice File Upload", "Live Microphone 🎙️"],
+    horizontal=True,
+)
+
+query_submitted = False
+user_input_text = ""
+voice_audio_file = None
+
+# ============ TEXT INPUT ============
+if input_type == "Text Input":
+    chat_val = st.chat_input(
+        f"Type your question in {SUPPORTED_LANGUAGES.get(src_lang, src_lang)} (or English)"
+    )
+    if chat_val:
+        user_input_text = chat_val
+        query_submitted = True
+
+# ============ VOICE FILE UPLOAD ============
+elif input_type == "Voice File Upload":
+    voice_audio_file = st.file_uploader("Upload an Audio file (.wav or .mp3)", type=["wav", "mp3"])
+    if voice_audio_file is not None:
+        st.audio(voice_audio_file, format="audio/wav")
+        if st.button("Process Speech File", use_container_width=True, type="primary"):
+            query_submitted = True
+
+# ============ LIVE MICROPHONE ============
+elif input_type == "Live Microphone 🎙️":
+    st.info("🎙️ Click 'Start Listening' below to begin real-time voice conversation")
+    st.caption("The assistant will respond with voice. You can interrupt by speaking during playback (barge-in).")
+    
+    # Import and render live microphone component
+    from frontend.components.live_mic import render_live_microphone
+    
+    # Get API base URL
+    api = get_api()
+    api_base_url = st.session_state.get("api_base_url", api.base_url)
+    
+    render_live_microphone(
+        api_base_url=api_base_url,
+        session_id=st.session_state.session_id,
+        user_id=st.session_state.user_id,
+        language=st.session_state.language,
+        speaker=st.session_state.get("speaker", "Rohit"),
+    )
+    
+    # Don't submit query - live mic handles its own loop
+    query_submitted = False
+
+
+# ===================================================================
+# QUERY PROCESSING
+# ===================================================================
+if query_submitted:
+    pipeline_status = {
+        "audio": "completed", "stt": "running", "translation": "pending",
+        "rag": "pending", "llm": "pending", "tts": "pending",
+    }
+
+    # Store user message immediately
+    st.session_state.messages.append({
+        "role": "user",
+        "content": user_input_text if input_type != "Voice File Upload" else "🎤 (Audio File)",
+        "timestamp": time.strftime("%H:%M:%S"),
+    })
+
+    pipeline_ph = st.empty()
+    with pipeline_ph:
+        render_pipeline(pipeline_status)
+
+    with st.spinner("Processing through the multilingual speech/RAG pipeline..."):
+        t_start = time.time()
+        translator = get_translator()
+        raw_transcription = ""
+        english_query = ""
+
+        # 1. STT (only for voice file upload)
+        pipeline_status["stt"] = "running"
+        with pipeline_ph:
+            render_pipeline(pipeline_status)
+
+        if input_type == "Voice File Upload" and voice_audio_file:
+            try:
+                stt_engine = get_stt_engine()
+                audio_data = load_audio_for_stt(voice_audio_file)
+                raw_transcription = stt_engine.transcribe(audio_data, src_lang)
+                st.info(f"🎙️ **ASR Transcribed Text:** {raw_transcription}")
+            except Exception as e:
+                st.error(f"STT Transcription failed: {e}")
+                # Remove the user message we just added since processing failed
+                st.session_state.messages.pop()
+                st.stop()
+        else:
+            raw_transcription = user_input_text
+
+        pipeline_status["stt"] = "completed"
+
+        # Unload STT model to free memory
+        try:
+            get_stt_engine().unload_model()
+        except Exception:
+            pass
+
+        # 2. Translate to English
+        pipeline_status["translation"] = "running"
+        with pipeline_ph:
+            render_pipeline(pipeline_status)
+
+        try:
+            english_query = translator.translate_to_english(raw_transcription, src_lang)
+            if english_query != raw_transcription:
+                st.info(f"🔠 **English Translation:** {english_query}")
+        except Exception as e:
+            st.warning(f"Translation to English failed: {e}")
+            english_query = raw_transcription
+
+        pipeline_status["translation"] = "completed"
+
+        # Update user message with actual transcription (for voice uploads)
+        if input_type == "Voice File Upload" and raw_transcription:
+            st.session_state.messages[-1]["content"] = f"🎤 {raw_transcription}"
+            if english_query and english_query != raw_transcription:
+                st.session_state.messages[-1]["content"] += f"\n\n🔤 {english_query}"
+
+        # 3. RAG via API
+        pipeline_status["rag"] = "running"
+        with pipeline_ph:
+            render_pipeline(pipeline_status)
+
+        rag_response = ""
+        confidence = 0.0
+        confidence_label = "UNKNOWN"
+        citations = []
+        latency = 0.0
+        translated_response = ""
+        tts_success = False
+        audio_bytes = None
+
+        try:
+            result = api.chat_sync(
+                session_id=st.session_state.session_id,
+                user_id=st.session_state.user_id,
+                message=english_query,
+            )
+
+            if "error" in result:
+                st.error(f"RAG API error: {result['error']}")
+                rag_response = "I'm sorry, I encountered an error connecting to the banking database."
+            else:
+                rag_response = result.get("answer", "")
+                confidence = result.get("confidence", 0)
+                confidence_label = result.get("confidence_label", "UNKNOWN")
+                citations = result.get("citations", [])
+                latency = result.get("latency_ms", 0)
+
+        except Exception as e:
+            st.error(f"RAG pipeline error: {e}")
+            rag_response = "I'm sorry, I encountered an error."
+
+        pipeline_status["rag"] = "completed"
+        pipeline_status["llm"] = "completed"
+
+        # 4. Translate response back to user's language
+        try:
+            clean_rag_response = strip_markdown(rag_response)
+            if src_lang != "en":
+                translated_response = translator.translate_from_english(clean_rag_response, src_lang)
+            else:
+                translated_response = rag_response
+        except Exception as e:
+            st.warning(f"Translation back failed: {e}")
+            translated_response = rag_response
+
+        # 5. TTS
+        pipeline_status["tts"] = "running"
+        with pipeline_ph:
+            render_pipeline(pipeline_status)
+
+        with st.spinner("Synthesizing speech response..."):
+            try:
+                tts_engine = get_tts_engine()
+                if getattr(tts_engine, "on_cpu", False):
+                    st.warning("TTS running on CPU — each chunk may take 30s+")
+                speaker_name = st.session_state.get("speaker", "Rohit")
+                speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
+
+                from indic_assistant.speech.speech_formatter import format_for_tts
+                speech_text = format_for_tts(translated_response, language=src_lang)
+
+                temp_dir = tempfile.gettempdir()
+                audio_out_path = os.path.join(temp_dir, f"response_{st.session_state.session_id}.wav")
+
+                tts_success, audio_bytes = synthesize_audio_to_file(tts_engine, speech_text, speaker_desc, audio_out_path)
+                if tts_success:
+                    st.success("Voice response synthesized successfully!")
+                else:
+                    st.error("Failed to synthesize speech.")
+            except Exception as e:
+                st.error(f"Speech synthesis error: {e}")
+
+        pipeline_status["tts"] = "completed"
+
+    # Clear the pipeline display
+    pipeline_ph.empty()
+
+    # Save assistant message to history
+    elapsed_ms = (time.time() - t_start) * 1000
+    assistant_msg = {
+        "role": "assistant",
+        "content": translated_response or rag_response,
+        "audio": audio_bytes if tts_success else None,
+        "timestamp": time.strftime("%H:%M:%S"),
+        "extra": {
+            "citations": citations,
+            "confidence": confidence,
+            "confidence_label": confidence_label,
+            "latency_ms": elapsed_ms,
+        },
+    }
+    st.session_state.messages.append(assistant_msg)
+    st.session_state.conversation_history.append({
+        "query": raw_transcription,
+        "response": translated_response or rag_response,
+        "metrics": {
+            "total_latency_ms": elapsed_ms,
+        },
+        "citations": citations,
+    })
+
+    # Rerun to display the updated chat history cleanly
+    st.rerun()
+
+
+<<<<<<< HEAD
 # Theme wrapper removed — the old open/close div approach caused invalid DOM
 # and ghost text overlap when printing to PDF.
 
@@ -792,3 +1034,6 @@ if input_type == "Live Microphone" and st.session_state.mic_on:
             st.session_state._pipeline_completed_at = 0.0
         time.sleep(1.0)
         st.rerun()
+=======
+st.markdown("</div>", unsafe_allow_html=True)
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c

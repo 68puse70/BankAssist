@@ -35,7 +35,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.middleware import RateLimitMiddleware, RequestLoggingMiddleware
-from app.api.routes import chat, health, reindex, status as status_route, summary, upload
+from app.api.routes import chat, health, reindex, status as status_route, summary, upload, voice_chat
 from app.config.settings import get_settings
 from app.llm.qwen3_loader import get_qwen3_model
 from app.utils.exceptions import BankAssistError
@@ -146,6 +146,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix=api_prefix, tags=["Health"])
     app.include_router(summary.router, prefix=api_prefix, tags=["Session"])
     app.include_router(status_route.router, prefix=api_prefix, tags=["Health"])
+    app.include_router(voice_chat.router, prefix=api_prefix, tags=["Voice"])
 
     return app
 

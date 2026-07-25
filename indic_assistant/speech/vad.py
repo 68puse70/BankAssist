@@ -1,102 +1,176 @@
-import numpy as np
+"""
+Silero VAD Manager
+===================
+Voice Activity Detection using Silero VAD (snakers4/silero-vad).
+Runs on CPU, processes 512-sample frames at 16kHz (32ms frames).
+"""
+
 import torch
-from indic_assistant.utils.config import Config
+import numpy as np
+import logging
+from enum import Enum
+from typing import Optional, Tuple
+from dataclasses import dataclass
+
 from indic_assistant.utils.logger import logger
+from indic_assistant.utils.config import Config
+
+
+class VADState(Enum):
+    """VAD processing states."""
+    SILENCE = "silence"
+    SPEECH_START = "speech_start"
+    SPEECH = "speech"
+    SPEECH_END = "speech_end"
+
+
+@dataclass
+class VADConfig:
+    """VAD configuration parameters."""
+    threshold: float = 0.3
+    min_silence_ms: int = 800
+    min_speech_ms: int = 250
+    frame_size: int = 512
+    sample_rate: int = 16000
+    
+    @classmethod
+    def from_env(cls) -> "VADConfig":
+        return cls(
+            threshold=Config.VAD_THRESHOLD,
+            min_silence_ms=Config.VAD_MIN_SILENCE_MS,
+            min_speech_ms=Config.VAD_MIN_SPEECH_MS,
+        )
+
 
 class VADManager:
-    """Manages Voice Activity Detection (VAD) using Silero VAD."""
+    """
+    Silero VAD wrapper for real-time voice activity detection.
     
-    def __init__(self, threshold: float = 0.5, sampling_rate: int = 16000):
-        self.threshold = threshold
-        self.sampling_rate = sampling_rate
-        self.device = torch.device("cpu")  # Silero VAD runs extremely fast on CPU
+    Processes 512-sample frames (32ms at 16kHz) and maintains
+    a state machine to detect speech segments with configurable
+    minimum speech/silence durations.
+    """
+    
+    def __init__(self, config: Optional[VADConfig] = None):
+        self.config = config or VADConfig.from_env()
+        self._model = None
+        self._init_model()
         
-        logger.info("Loading Silero VAD model...")
+        # State machine
+        self._in_speech = False
+        self._speech_frame_count = 0
+        self._silence_frame_count = 0
+        self._speech_frames_required = self.config.min_speech_ms // 32  # 32ms per frame
+        self._silence_frames_required = self.config.min_silence_ms // 32
+        
+        # Audio buffer for segment accumulation
+        self._buffer: list[np.ndarray] = []
+        
+        logger.info(
+            f"VADManager initialized: threshold={self.config.threshold}, "
+            f"min_speech={self.config.min_speech_ms}ms, min_silence={self.config.min_silence_ms}ms"
+        )
+    
+    def _init_model(self) -> None:
+        """Load Silero VAD model from torch hub."""
         try:
-            # Load Silero VAD from PyTorch Hub
-            self.model, self.utils = torch.hub.load(
+            logger.info("Loading Silero VAD model...")
+            self._model, _ = torch.hub.load(
                 repo_or_dir='snakers4/silero-vad',
                 model='silero_vad',
+                force_reload=False,
                 trust_repo=True,
-                verbose=False
             )
-            logger.info("Silero VAD model loaded successfully.")
+            self._model.eval()
+            logger.info("Silero VAD model loaded successfully")
         except Exception as e:
-            logger.error(f"Failed to load Silero VAD model from PyTorch Hub: {e}")
-            raise RuntimeError(f"Could not load VAD: {e}")
-
-        # Buffer for incoming audio bytes
-        self.buffer = bytearray()
-        
-        # Audio configuration constants
-        self.sample_width = 2  # 16-bit PCM (2 bytes per sample)
-        self.chunk_samples = 512  # Silero works with 512, 1024, or 1536 samples
-        self.chunk_bytes = self.chunk_samples * self.sample_width
-
-        # State tracking
-        self.is_speaking = False
-        self.speech_frames = []
-        self.silent_chunks = 0
-        
-        # Silence threshold: 1.0s of silence = stop speaking
-        # At 16000 Hz, 512 samples is 32ms. 1000ms / 32ms = ~31 chunks of silence.
-        self.max_silence_chunks = int(0.8 / (self.chunk_samples / self.sampling_rate))
-        
-        # Min speech duration: 0.4s of speech to trigger speaking state
-        # At 16000 Hz, 512 samples is 32ms. 400ms / 32ms = ~12 chunks of speech.
-        self.min_speech_chunks = int(0.4 / (self.chunk_samples / self.sampling_rate))
-        self.speech_chunks_count = 0
-
-    def process_chunk(self, raw_bytes: bytes) -> np.ndarray | None:
+            logger.error(f"Failed to load Silero VAD model: {e}")
+            raise
+    
+    def process(self, frame: np.ndarray) -> Tuple[VADState, Optional[np.ndarray]]:
         """
-        Appends raw audio bytes to buffer, runs VAD on 512-sample chunks,
-        and returns a complete speech segment (as a numpy array) when the user stops speaking.
-        """
-        self.buffer.extend(raw_bytes)
+        Process a single audio frame through VAD.
         
-        # Process in chunks of 512 samples (1024 bytes)
-        while len(self.buffer) >= self.chunk_bytes:
-            chunk = self.buffer[:self.chunk_bytes]
-            del self.buffer[:self.chunk_bytes]
+        Args:
+            frame: float32 array of shape (512,) normalized to [-1, 1]
             
-            # Convert PCM16 bytes -> Float32 tensor normalized to [-1.0, 1.0]
-            audio_data = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
-            tensor_chunk = torch.from_numpy(audio_data).to(self.device)
+        Returns:
+            Tuple of (VADState, segment_if_complete)
+            segment_if_complete is the accumulated speech segment when SPEECH_END detected
+        """
+        if frame.shape != (self.config.frame_size,):
+            raise ValueError(f"Expected frame shape ({self.config.frame_size},), got {frame.shape}")
+        
+        if frame.dtype != np.float32:
+            frame = frame.astype(np.float32)
+        
+        # Run VAD inference
+        speech_prob = self._infer(frame)
+        is_speech = speech_prob > self.config.threshold
+        
+        # State machine
+        if is_speech:
+            self._silence_frame_count = 0
+            self._speech_frame_count += 1
+            self._buffer.append(frame.copy())
             
-            # Get probability of speech
-            with torch.no_grad():
-                speech_prob = self.model(tensor_chunk, self.sampling_rate).item()
+            if not self._in_speech and self._speech_frame_count >= self._speech_frames_required:
+                self._in_speech = True
+                logger.debug(f"Speech started after {self._speech_frame_count} frames")
+                return VADState.SPEECH_START, None
             
-            if speech_prob >= self.threshold:
-                self.silent_chunks = 0
-                self.speech_frames.append(audio_data)
+            return VADState.SPEECH, None
+            
+        else:
+            self._speech_frame_count = 0
+            
+            if self._in_speech:
+                # Still in speech, add trailing silence
+                self._buffer.append(frame.copy())
+                self._silence_frame_count += 1
                 
-                if not self.is_speaking:
-                    self.speech_chunks_count += 1
-                    if self.speech_chunks_count >= self.min_speech_chunks:
-                        self.is_speaking = True
-                        logger.info("User started speaking...")
-            else:
-                if self.is_speaking:
-                    # Do NOT append silent audio; just count silent chunks
-                    self.silent_chunks += 1
-                    
-                    if self.silent_chunks >= self.max_silence_chunks:
-                        # Silence detected, finalize speech segment (speech_frames contain only speech)
-                        logger.info("Silence detected. Processing speech...")
-                        speech_segment = np.concatenate(self.speech_frames)
-                        self.reset()
-                        return speech_segment
-                else:
-                    # Reset speech chunk count if it was a false trigger
-                    self.speech_chunks_count = 0
-        
-        return None
-
-    def reset(self):
-        """Resets the state of the VAD manager."""
-        self.is_speaking = False
-        self.speech_frames = []
-        self.silent_chunks = 0
-        self.speech_chunks_count = 0
-        self.buffer.clear()
+                if self._silence_frame_count >= self._silence_frames_required:
+                    # Speech ended
+                    segment = np.concatenate(self._buffer) if self._buffer else np.array([], dtype=np.float32)
+                    self._reset()
+                    logger.debug(f"Speech ended, segment duration: {len(segment)/16000:.2f}s")
+                    return VADState.SPEECH_END, segment
+                
+                return VADState.SPEECH, None
+            
+            return VADState.SILENCE, None
+    
+    def _infer(self, frame: np.ndarray) -> float:
+        """Run VAD inference on a single frame."""
+        with torch.no_grad():
+            tensor = torch.from_numpy(frame).unsqueeze(0)  # Add batch dim
+            prob = self._model(tensor, self.config.sample_rate).item()
+        return prob
+    
+    def _reset(self) -> None:
+        """Reset state for next utterance."""
+        self._in_speech = False
+        self._speech_frame_count = 0
+        self._silence_frame_count = 0
+        self._buffer = []
+    
+    def get_buffered_audio(self) -> np.ndarray:
+        """Get currently buffered audio (if any)."""
+        if self._buffer:
+            return np.concatenate(self._buffer)
+        return np.array([], dtype=np.float32)
+    
+    def force_reset(self) -> None:
+        """Force reset state (e.g., on barge-in)."""
+        self._reset()
+        logger.debug("VAD state force reset")
+    
+    @property
+    def is_in_speech(self) -> bool:
+        return self._in_speech
+    
+    @property
+    def current_buffer_duration(self) -> float:
+        """Current buffered audio duration in seconds."""
+        total_samples = sum(len(f) for f in self._buffer)
+        return total_samples / self.config.sample_rate

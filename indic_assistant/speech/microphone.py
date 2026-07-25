@@ -1,109 +1,224 @@
-import pyaudio
+"""
+Microphone Audio Stream Capture
+================================
+PyAudio callback-based 16kHz mono capture for real-time VAD/STT.
+"""
+
 import queue
 import threading
-import time
-from typing import Generator
+from typing import Optional
+
+import numpy as np
+import pyaudio
+
+from indic_assistant.utils.config import Config
 from indic_assistant.utils.logger import logger
 
+
 class MicrophoneStream:
-    """Streams audio from the microphone in a non-blocking background thread."""
+    """
+    Thread-safe microphone capture at 16kHz mono.
     
-    def __init__(self, rate: int = 16000, chunk_size: int = 512):
-        self.rate = rate
-        self.chunk_size = chunk_size
-        self.audio_queue = queue.Queue()
-        self.pyaudio_instance = pyaudio.PyAudio()
-        self.stream = None
-        self.is_running = False
-        self.thread = None
-
-    def _audio_callback(self, in_data, frame_count, time_info, status):
-        """Pushes raw audio data chunks onto the queue."""
-        if status:
-            logger.warning(f"PyAudio status warning: {status}")
-        self.audio_queue.put(in_data)
-        return (None, pyaudio.paContinue)
-
-    def start(self):
-        """Starts recording audio from the microphone."""
-        if self.is_running:
-            return
+    Uses PyAudio callback to push frames into a queue.
+    Consumer reads frames via read_frame() (blocking).
+    """
+    
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        frame_size: int = 512,
+        channels: int = 1,
+        device_index: Optional[int] = None,
+        queue_maxsize: int = 100,
+    ):
+        self.sample_rate = sample_rate
+        self.frame_size = frame_size
+        self.channels = channels
+        self.device_index = device_index
         
-        logger.info("Initializing microphone stream...")
+        self._queue: queue.Queue[bytes] = queue.Queue(maxsize=queue_maxsize)
+        self._stream: Optional[pyaudio.Stream] = None
+        self._audio: Optional[pyaudio.PyAudio] = None
+        self._running = False
+        self._lock = threading.Lock()
+    
+    def start(self) -> None:
+        """Start microphone capture."""
+        with self._lock:
+            if self._running:
+                logger.warning("MicrophoneStream already running")
+                return
+            
+            self._audio = pyaudio.PyAudio()
+            
+            # Validate device
+            if self.device_index is not None:
+                self._validate_device()
+            
+            try:
+                self._stream = self._audio.open(
+                    format=pyaudio.paInt16,
+                    channels=self.channels,
+                    rate=self.sample_rate,
+                    input=True,
+                    input_device_index=self.device_index,
+                    frames_per_buffer=self.frame_size,
+                    stream_callback=self._callback,
+                )
+                self._running = True
+                self._stream.start_stream()
+                logger.info(f"MicrophoneStream started: {self.sample_rate}Hz, "
+                           f"frame_size={self.frame_size}, device={self.device_index}")
+            except Exception as e:
+                logger.error(f"Failed to start microphone: {e}")
+                self._cleanup()
+                raise
+    
+    def _validate_device(self) -> None:
+        """Validate the selected input device supports our format."""
+        info = self._audio.get_device_info_by_index(self.device_index)
+        if info['maxInputChannels'] < self.channels:
+            raise ValueError(f"Device {self.device_index} doesn't support {self.channels} input channels")
+        logger.info(f"Using input device: {info['name']} (index={self.device_index})")
+    
+    def _callback(
+        self,
+        in_data: bytes,
+        frame_count: int,
+        time_info: dict,
+        status: int
+    ) -> tuple[None, int]:
+        """PyAudio callback - runs on audio thread."""
+        if status:
+            logger.debug(f"PyAudio callback status: {status}")
+        
+        if self._running:
+            try:
+                self._queue.put_nowait(in_data)
+            except queue.Full:
+                # Drop oldest frame if queue full
+                try:
+                    self._queue.get_nowait()
+                    self._queue.put_nowait(in_data)
+                except queue.Empty:
+                    pass
+        
+        return (None, pyaudio.paContinue)
+    
+    def read_frame(self, timeout: Optional[float] = None) -> np.ndarray:
+        """
+        Read one frame from the microphone.
+        
+        Args:
+            timeout: Seconds to wait for frame. None = block indefinitely.
+            
+        Returns:
+            float32 array of shape (frame_size,) normalized to [-1, 1]
+            
+        Raises:
+            queue.Empty: If timeout expires
+            RuntimeError: If stream not running
+        """
+        if not self._running:
+            raise RuntimeError("MicrophoneStream not running")
+        
         try:
-            # Find default input device
-            try:
-                default_device = self.pyaudio_instance.get_default_input_device_info()
-                logger.info(f"Using default input device: {default_device['name']}")
-            except IOError:
-                logger.error("No input device (microphone) found!")
-                raise RuntimeError("No microphone found. Please connect a microphone.")
-
-            self.stream = self.pyaudio_instance.open(
-                format=pyaudio.paInt16,
-                channels=1,
-                rate=self.rate,
-                input=True,
-                frames_per_buffer=self.chunk_size,
-                stream_callback=self._audio_callback
-            )
-            self.is_running = True
-            self.stream.start_stream()
-            logger.info("Microphone stream started successfully.")
-        except Exception as e:
-            logger.error(f"Failed to start microphone stream: {e}")
-            self.close()
+            data = self._queue.get(timeout=timeout)
+        except queue.Empty:
             raise
-
-    def stop(self):
-        """Stops the audio recording stream."""
-        if not self.is_running:
-            return
-        logger.info("Stopping microphone stream...")
-        self.is_running = False
-        if self.stream:
+        
+        # Convert int16 bytes to float32 [-1, 1]
+        frame = np.frombuffer(data, dtype=np.int16).astype(np.float32)
+        frame = frame / 32768.0
+        
+        # Ensure correct shape
+        if frame.shape != (self.frame_size,):
+            logger.warning(f"Frame size mismatch: expected {self.frame_size}, got {frame.shape[0]}")
+            # Pad or truncate
+            if frame.shape[0] < self.frame_size:
+                frame = np.pad(frame, (0, self.frame_size - frame.shape[0]))
+            else:
+                frame = frame[:self.frame_size]
+        
+        return frame
+    
+    def read_frames(self, num_frames: int, timeout: Optional[float] = None) -> np.ndarray:
+        """Read multiple frames concatenated."""
+        frames = []
+        for _ in range(num_frames):
+            frames.append(self.read_frame(timeout))
+        return np.concatenate(frames)
+    
+    def stop(self) -> None:
+        """Stop microphone capture."""
+        with self._lock:
+            if not self._running:
+                return
+            
+            self._running = False
+            self._cleanup()
+            logger.info("MicrophoneStream stopped")
+    
+    def _cleanup(self) -> None:
+        """Clean up PyAudio resources."""
+        if self._stream:
             try:
-                self.stream.stop_stream()
-                self.stream.close()
+                self._stream.stop_stream()
+                self._stream.close()
             except Exception as e:
                 logger.error(f"Error closing stream: {e}")
-            self.stream = None
-        logger.info("Microphone stream stopped.")
-
-    def get_audio_chunks(self) -> Generator[bytes, None, None]:
-        """Generates audio chunks from the queue as they become available."""
-        while self.is_running or not self.audio_queue.empty():
+            self._stream = None
+        
+        if self._audio:
             try:
-                # Use a small timeout so the generator check is responsive to loop termination
-                chunk = self.audio_queue.get(timeout=0.1)
-                yield chunk
+                self._audio.terminate()
+            except Exception as e:
+                logger.error(f"Error terminating PyAudio: {e}")
+            self._audio = None
+        
+        # Clear queue
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
             except queue.Empty:
-                continue
-
-    def close(self):
-        """Releases PyAudio resources."""
-        self.stop()
-        if self.pyaudio_instance:
-            self.pyaudio_instance.terminate()
-            logger.info("PyAudio terminated.")
-
-if __name__ == "__main__":
-    # Test script to verify microphone input works
-    import time
-    stream = MicrophoneStream()
-    try:
-        stream.start()
-        print("Recording test... Speak into the microphone. Press Ctrl+C to stop.")
-        start_time = time.time()
-        for idx, chunk in enumerate(stream.get_audio_chunks()):
-            print(f"\rCaptured chunk {idx+1} (size: {len(chunk)} bytes)", end="", flush=True)
-            # Stop after 5 seconds of testing
-            if time.time() - start_time > 5.0:
-                print("\nTest completed successfully!")
                 break
-    except KeyboardInterrupt:
-        print("\nTest stopped by user.")
-    except Exception as e:
-        print(f"\nTest failed: {e}")
+    
+    def __enter__(self):
+        self.start()
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.stop()
+    
+    @property
+    def is_running(self) -> bool:
+        return self._running
+    
+    @staticmethod
+    def list_devices() -> list[dict]:
+        """List available audio input devices."""
+        audio = pyaudio.PyAudio()
+        devices = []
+        for i in range(audio.get_device_count()):
+            info = audio.get_device_info_by_index(i)
+            if info['maxInputChannels'] > 0:
+                devices.append({
+                    'index': i,
+                    'name': info['name'],
+                    'channels': info['maxInputChannels'],
+                    'sample_rate': int(info['defaultSampleRate']),
+                })
+        audio.terminate()
+        return devices
+
+
+def find_default_input_device() -> Optional[int]:
+    """Find system default input device index."""
+    audio = pyaudio.PyAudio()
+    try:
+        info = audio.get_default_input_device_info()
+        return info['index']
+    except Exception:
+        return None
     finally:
-        stream.close()
+        audio.terminate()

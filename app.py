@@ -14,9 +14,7 @@ import scipy.signal as signal
 import scipy.io.wavfile as wavfile
 import streamlit as st
 from pathlib import Path
-from streamlit_webrtc import webrtc_streamer, WebRtcMode
-from indic_assistant.speech.realtime_stt import RealtimeSTTProcessor
-from indic_assistant.speech.vad import VADManager
+
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 os.environ["ARROW_IO_THREADS"] = "1"
@@ -89,72 +87,7 @@ def load_audio_for_stt(uploaded_file) -> np.ndarray:
         data = signal.resample(data, num_samples)
     return data.astype(np.float32)
 
-def wav_bytes_to_audio_array(wav_bytes: bytes) -> np.ndarray:
-    """Convert WAV bytes to a 16kHz float32 mono array for STT."""
-    data, sr = sf.read(io.BytesIO(wav_bytes))
-    if data.ndim > 1:
-        data = np.mean(data, axis=1)
-    if sr != 16000:
-        num_samples = int(len(data) * 16000 / sr)
-        data = signal.resample(data, num_samples)
-    return data.astype(np.float32)
 
-def check_barge_in() -> bool:
-    """Drain result_queue for barge_in messages. Returns True if user started speaking.
-    Preserves other queue items like transcriptions."""
-    barge_in_detected = False
-    requeue = []
-    try:
-        while True:
-            item = st.session_state.result_queue.get_nowait()
-            if isinstance(item, dict) and item.get("type") == "barge_in":
-                barge_in_detected = True
-            else:
-                requeue.append(item)
-    except queue.Empty:
-        pass
-    
-    for item in requeue:
-        st.session_state.result_queue.put(item)
-        
-    if barge_in_detected:
-        st.session_state.tts_version += 1
-        return True
-    return False
-
-def drain_result_queue(src_lang="hi"):
-    """Drain all items from result_queue and update session state accordingly."""
-    try:
-        while True:
-            item = st.session_state.result_queue.get_nowait()
-            if isinstance(item, dict):
-                tp = item.get("type")
-                if tp == "audio_pending":
-                    st.session_state.audio_segments.append({
-                        "segment_id": item["segment_id"],
-                        "audio_wav": item["audio_wav"],
-                        "text": None,
-                        "english_text": None,
-                        "edited_text": None,
-                        "submitted": False,
-                    })
-                elif tp == "transcription":
-                    for seg in st.session_state.audio_segments:
-                        if seg["segment_id"] == item["segment_id"]:
-                            seg["text"] = item["text"]
-                            eng = get_translator().translate_to_english(item["text"], src_lang)
-                            seg["english_text"] = eng
-                            seg["edited_text"] = eng
-                            seg["translation_fallback"] = get_translator().used_fallback()
-                            break
-                elif tp == "barge_in":
-                    st.session_state.tts_version += 1
-                elif tp == "heartbeat":
-                    st.session_state.frame_count = item["frames"]
-                elif tp == "stt_status":
-                    st.session_state.stt_status = item["status"]
-    except queue.Empty:
-        pass
 
 def strip_markdown(text: str) -> str:
     text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
@@ -295,28 +228,9 @@ def main():
         st.session_state.user_id = "voice_customer_101"
     if "chat_history" not in st.session_state:
         st.session_state.chat_history = []
-    if "mic_on" not in st.session_state:
-        st.session_state.mic_on = False
-    if "auto_submit" not in st.session_state:
-        st.session_state.auto_submit = True
-    if "transcriptions" not in st.session_state:
-        st.session_state.transcriptions = []
-    if "audio_segments" not in st.session_state:
-        st.session_state.audio_segments = []
-    if "result_queue" not in st.session_state:
-        st.session_state.result_queue = queue.Queue()
-    if "vad" not in st.session_state:
-        st.session_state.vad = None
-    if "pending_submit" not in st.session_state:
-        st.session_state.pending_submit = None
-    if "webrtc_key_counter" not in st.session_state:
-        st.session_state.webrtc_key_counter = 0
-    if "frame_count" not in st.session_state:
-        st.session_state.frame_count = 0
-    if "stt_status" not in st.session_state:
-        st.session_state.stt_status = "idle"
     if "tts_version" not in st.session_state:
         st.session_state.tts_version = 0
+<<<<<<< HEAD
     if "retry_segment_id" not in st.session_state:
         st.session_state.retry_segment_id = None
     # Shared mutable list used as a global segment ID counter.
@@ -325,6 +239,8 @@ def main():
     # the processor is recreated (e.g. after mic toggle or rerun).
     if "segment_id_counter" not in st.session_state:
         st.session_state.segment_id_counter = [0]
+=======
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
     # Shared RAG resources
     session_mgr = get_session_manager()
 
@@ -360,17 +276,12 @@ def main():
         if st.button("🔄 New Session", use_container_width=True):
             st.session_state.session_id = f"sess_{uuid.uuid4().hex[:8]}"
             st.session_state.chat_history.clear()
-            st.session_state.transcriptions = []
-            st.session_state.audio_segments = []
-            st.session_state.result_queue = queue.Queue()
-            st.session_state.pending_submit = None
-            st.session_state.mic_on = False
-            st.session_state.frame_count = 0
-            st.session_state.stt_status = "idle"
-            st.session_state.webrtc_key_counter += 1
             st.session_state.tts_version += 1
+<<<<<<< HEAD
             st.session_state.retry_segment_id = None
             st.session_state.segment_id_counter = [0]  # reset global ID counter
+=======
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
             st.rerun()
 
     # ---------------------------------------------------------------------------
@@ -404,17 +315,7 @@ def main():
         st.divider()
 
         # Input controls
-        col_input_1, col_input_2 = st.columns([1, 1])
-        with col_input_1:
-            input_type = st.radio("Choose Input Method", ["Text Input", "Voice File Upload", "Live Microphone"], horizontal=True)
-        with col_input_2:
-            if input_type == "Live Microphone":
-                auto_submit = st.checkbox(
-                    "Auto-process each utterance",
-                    value=st.session_state.auto_submit,
-                    help="When checked, each transcribed utterance automatically runs through the full pipeline.",
-                )
-                st.session_state.auto_submit = auto_submit
+        input_type = st.radio("Choose Input Method", ["Text Input", "Voice File Upload"], horizontal=True)
 
         query_submitted = False
         user_input_text = ""
@@ -431,13 +332,8 @@ def main():
                 st.audio(voice_audio_file, format="audio/wav")
                 if st.button("Process Speech File", use_container_width=True):
                     query_submitted = True
-        elif input_type == "Live Microphone":
-            if st.session_state.vad is None:
-                with st.spinner("Loading VAD model..."):
-                    st.session_state.vad = VADManager(threshold=0.3)
-            if st.session_state.result_queue is None:
-                st.session_state.result_queue = queue.Queue()
 
+<<<<<<< HEAD
             col_mic, col_stat = st.columns([1, 3])
             with col_mic:
                 if st.button("⏹ Stop Mic" if st.session_state.mic_on else "🎤 Start Mic", use_container_width=True):
@@ -626,6 +522,8 @@ def main():
                     # having to click anything.
                     time.sleep(2)
                     st.rerun()
+=======
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
 
         if query_submitted:
             with st.chat_message("user"):
@@ -650,21 +548,17 @@ def main():
                             st.stop()
                     else:
                         raw_transcription = user_input_text
-                        if input_type == "Live Microphone":
-                            pass # Already shown above
 
                     # 2. Translate to English
-                    if input_type == "Live Microphone":
+                    try:
+                        english_query = translator.translate_to_english(raw_transcription, src_lang)
+                        if english_query != raw_transcription:
+                            st.info(f"🔠 **English Translation:** {english_query}")
+                    except Exception as e:
+                        st.warning(f"Translation to English failed: {e}")
                         english_query = raw_transcription
-                    else:
-                        try:
-                            english_query = translator.translate_to_english(raw_transcription, src_lang)
-                            if english_query != raw_transcription:
-                                st.info(f"🔠 **English Translation:** {english_query}")
-                        except Exception as e:
-                            st.warning(f"Translation to English failed: {e}")
-                            english_query = raw_transcription
 
+<<<<<<< HEAD
                     # NOTE: We deliberately do NOT call check_barge_in() here.
                     # A barge_in event from the user speaking Q2 while Q1's TTS
                     # was playing was previously sitting in the queue and would
@@ -672,6 +566,8 @@ def main():
                     # check for barge-in is right before (and during) TTS
                     # synthesis — not before RAG.
                     pipeline_aborted = False
+=======
+>>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
                     rag_response = ""
                     confidence = 0.0
                     confidence_label = "UNKNOWN"
@@ -680,96 +576,87 @@ def main():
                     translated_response = ""
                     ret_result = None
 
-                    if not pipeline_aborted:
-                        try:
-                            state: ConversationState = session_mgr.process_message(
-                                session_id=st.session_state.session_id,
-                                user_id=st.session_state.user_id,
-                                message=english_query,
-                            )
-                            rag_response = state.get("final_answer", "")
-                            conf_res = state.get("confidence_result")
-                            if conf_res:
-                                confidence = conf_res.overall_confidence
-                                confidence_label = conf_res.confidence_label
-                            citations = state.get("citations", [])
-                            ret_result = state.get("retrieval_result") or RetrievalResult()
-                            latency = ret_result.latency_ms
-                        except Exception as e:
-                            st.error(f"RAG pipeline error: {e}")
-                            rag_response = "I'm sorry, I encountered an error connecting to the RBI database."
+                    try:
+                        state: ConversationState = session_mgr.process_message(
+                            session_id=st.session_state.session_id,
+                            user_id=st.session_state.user_id,
+                            message=english_query,
+                        )
+                        rag_response = state.get("final_answer", "")
+                        conf_res = state.get("confidence_result")
+                        if conf_res:
+                            confidence = conf_res.overall_confidence
+                            confidence_label = conf_res.confidence_label
+                        citations = state.get("citations", [])
+                        ret_result = state.get("retrieval_result") or RetrievalResult()
+                        latency = ret_result.latency_ms
+                    except Exception as e:
+                        st.error(f"RAG pipeline error: {e}")
+                        rag_response = "I'm sorry, I encountered an error connecting to the RBI database."
 
-                    if not pipeline_aborted:
-                        translated_response = ""
-                        try:
-                            clean_rag_response = strip_markdown(rag_response)
-                            if src_lang != "en":
-                                translated_response = translator.translate_from_english(clean_rag_response, src_lang)
-                            else:
-                                translated_response = rag_response
-                        except Exception as e:
-                            st.warning(f"Translation back failed: {e}")
-                            translated_response = rag_response
-
-                        st.write(translated_response)
+                    translated_response = ""
+                    try:
+                        clean_rag_response = strip_markdown(rag_response)
                         if src_lang != "en":
-                            with st.expander("Show English Response"):
-                                st.write(rag_response)
+                            translated_response = translator.translate_from_english(clean_rag_response, src_lang)
+                        else:
+                            translated_response = rag_response
+                    except Exception as e:
+                        st.warning(f"Translation back failed: {e}")
+                        translated_response = rag_response
 
-                        if citations:
-                            with st.expander("📚 Chunks Retrieved & Cited (Strictly RBI Documents)"):
-                                for cite in citations:
-                                    chunk_text = ""
-                                    if ret_result:
-                                        for chunk, s in zip(ret_result.chunks, ret_result.scores):
-                                            if chunk.chunk_id == cite.chunk_id:
-                                                chunk_text = chunk.text
-                                                break
-                                    st.markdown(
-                                        f"<div class='source-card'>"
-                                        f"<strong>{cite.doc_title}</strong> (Page {cite.page_number} | Section: {cite.section_path})<br/>"
-                                        f"<span style='color:#38BDF8;'>URL: <a href='{cite.source_url}' target='_blank'>{cite.source_url}</a></span><br/>"
-                                        f"<p style='margin-top:0.5rem; font-style:italic; font-size:0.9rem;'>{chunk_text[:300]}...</p>"
-                                        f"</div>",
-                                        unsafe_allow_html=True,
-                                    )
+                    st.write(translated_response)
+                    if src_lang != "en":
+                        with st.expander("Show English Response"):
+                            st.write(rag_response)
 
-                        pipeline_aborted = check_barge_in()
+                    if citations:
+                        with st.expander("📚 Chunks Retrieved & Cited (Strictly RBI Documents)"):
+                            for cite in citations:
+                                chunk_text = ""
+                                if ret_result:
+                                    for chunk, s in zip(ret_result.chunks, ret_result.scores):
+                                        if chunk.chunk_id == cite.chunk_id:
+                                            chunk_text = chunk.text
+                                            break
+                                st.markdown(
+                                    f"<div class='source-card'>"
+                                    f"<strong>{cite.doc_title}</strong> (Page {cite.page_number} | Section: {cite.section_path})<br/>"
+                                    f"<span style='color:#38BDF8;'>URL: <a href='{cite.source_url}' target='_blank'>{cite.source_url}</a></span><br/>"
+                                    f"<p style='margin-top:0.5rem; font-style:italic; font-size:0.9rem;'>{chunk_text[:300]}...</p>"
+                                    f"</div>",
+                                    unsafe_allow_html=True,
+                                )
 
-                    if not pipeline_aborted:
-                        with st.spinner("Synthesizing speech response..."):
-                            try:
-                                tts_engine = get_tts_engine()
-                                temp_dir = tempfile.gettempdir()
-                                audio_out_path = os.path.join(temp_dir, f"rbi_response_{st.session_state.session_id}.wav")
+                    with st.spinner("Synthesizing speech response..."):
+                        try:
+                            tts_engine = get_tts_engine()
+                            temp_dir = tempfile.gettempdir()
+                            audio_out_path = os.path.join(temp_dir, f"rbi_response_{st.session_state.session_id}.wav")
 
-                                SPEAKER_DESCRIPTIONS = {
-                                    "Rohit": "Rohit speaks Hindi at a moderate pace with a clear Indian accent and monotone tone. The recording is very high quality with no background noise.",
-                                    "Madhur": "Madhur is a male speaker with a low-pitched, calm voice who speaks Hindi at a normal pace with a clear Indian accent. The recording is very high quality with no background noise.",
-                                    "Aditi": "Aditi speaks Hindi at a normal pace in a calm, moderate-pitched voice with a clear Indian accent. The recording is very high quality with no background noise.",
-                                    "Karan": "Karan speaks Hindi with a clear Indian accent in an engaging, high-pitched voice at a slightly faster pace than normal. The recording is very high quality with no background noise.",
-                                    "Sushma": "Sushma speaks Hindi with a clear Indian accent in a soft, warm voice at a slightly faster pace than normal. The recording is very close with no background noise.",
-                                }
-                                speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
+                            SPEAKER_DESCRIPTIONS = {
+                                "Rohit": "Rohit speaks Hindi at a moderate pace with a clear Indian accent and monotone tone. The recording is very high quality with no background noise.",
+                                "Madhur": "Madhur is a male speaker with a low-pitched, calm voice who speaks Hindi at a normal pace with a clear Indian accent. The recording is very high quality with no background noise.",
+                                "Aditi": "Aditi speaks Hindi at a normal pace in a calm, moderate-pitched voice with a clear Indian accent. The recording is very high quality with no background noise.",
+                                "Karan": "Karan speaks Hindi with a clear Indian accent in an engaging, high-pitched voice at a slightly faster pace than normal. The recording is very high quality with no background noise.",
+                                "Sushma": "Sushma speaks Hindi with a clear Indian accent in a soft, warm voice at a slightly faster pace than normal. The recording is very close with no background noise.",
+                            }
+                            speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
 
-                                from indic_assistant.speech.speech_formatter import format_for_tts
-                                speech_text = format_for_tts(translated_response, language=src_lang)
+                            from indic_assistant.speech.speech_formatter import format_for_tts
+                            speech_text = format_for_tts(translated_response, language=src_lang)
 
-                                if not check_barge_in():
-                                    success = synthesize_audio_to_file(
-                                        tts_engine, speech_text, speaker_desc, audio_out_path, language=src_lang
-                                    )
-                                    if success:
-                                        with open(audio_out_path, "rb") as f:
-                                            audio_bytes = f.read()
-                                        st.audio(audio_bytes, format="audio/wav")
-                                    else:
-                                        st.error("Failed to synthesize speech.")
-                            except Exception as e:
-                                st.error(f"Speech synthesis error: {e}")
-
-                    if pipeline_aborted:
-                        st.info("🛑 Pipeline interrupted — new speech detected. Processing new input...")
+                            success = synthesize_audio_to_file(
+                                tts_engine, speech_text, speaker_desc, audio_out_path, language=src_lang
+                            )
+                            if success:
+                                with open(audio_out_path, "rb") as f:
+                                    audio_bytes = f.read()
+                                st.audio(audio_bytes, format="audio/wav")
+                            else:
+                                st.error("Failed to synthesize speech.")
+                        except Exception as e:
+                            st.error(f"Speech synthesis error: {e}")
 
                     # Save turn
                     st.session_state.chat_history.append({
