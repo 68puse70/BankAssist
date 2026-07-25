@@ -59,7 +59,7 @@ class GuardResult(Enum):
 _WARNING_DISCLAIMER = (
     "\n\n---\n⚠️ *Note: This response may contain information that could not be fully "
     "verified against the source documents. Please cross-check with official bank documentation "
-    "or contact Union Bank of India directly before making any financial decisions.*"
+    "or contact your bank directly before making any financial decisions.*"
 )
 
 

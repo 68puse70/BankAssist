@@ -57,7 +57,7 @@ class TestIngestionPipelineIntegration(unittest.TestCase):
         )
         para = ParsedParagraph(
             block_type=BlockType.PARAGRAPH,
-            text="Union bank retail guidelines.",
+            text="Sample bank retail guidelines.",
             page_number=1,
         )
         section = DocumentSection(

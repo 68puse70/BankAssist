@@ -23,7 +23,7 @@ logger = get_logger(__name__)
 
 # Regular expressions for key entity types in banking
 _PATTERNS = {
-    "account_number": re.compile(r'\b\d{15,16}\b'), # Union Bank typically uses 15-digit account numbers
+    "account_number": re.compile(r'\b\d{15,16}\b'), # Indian banks typically use 15-16 digit account numbers
     "loan_id": re.compile(r'\bLN-\d{6,10}\b', re.IGNORECASE),
     "ticket_id": re.compile(r'\b(?:TKT|SR)-\d{6,10}\b', re.IGNORECASE),
     "interest_rate": re.compile(r'\b\d+(?:\.\d+)?\s*%?(?:\s*p\.a\.)?\b'),

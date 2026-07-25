@@ -29,7 +29,7 @@ def get_documents():
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT doc_id, title, category, source_url, page_count, chunk_count "
-                "FROM documents WHERE source_url NOT LIKE '%unionbankofindia%' "
+                "FROM documents "
                 "ORDER BY category, title"
             )
             return cursor.fetchall()

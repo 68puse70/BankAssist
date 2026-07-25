@@ -235,7 +235,7 @@ def get_rbi_registry_documents():
         with sqlite3.connect(db_path) as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT doc_id, title, category, source_url, page_count, chunk_count FROM documents WHERE source_url NOT LIKE '%unionbankofindia%' ORDER BY category, title"
+                "SELECT doc_id, title, category, source_url, page_count, chunk_count FROM documents ORDER BY category, title"
             )
             return cursor.fetchall()
     except Exception:
@@ -319,6 +319,12 @@ def main():
         st.session_state.tts_version = 0
     if "retry_segment_id" not in st.session_state:
         st.session_state.retry_segment_id = None
+    # Shared mutable list used as a global segment ID counter.
+    # Stored in session state so it survives Streamlit reruns.
+    # Passed into RealtimeSTTProcessor so IDs are unique even when
+    # the processor is recreated (e.g. after mic toggle or rerun).
+    if "segment_id_counter" not in st.session_state:
+        st.session_state.segment_id_counter = [0]
     # Shared RAG resources
     session_mgr = get_session_manager()
 
@@ -364,6 +370,7 @@ def main():
             st.session_state.webrtc_key_counter += 1
             st.session_state.tts_version += 1
             st.session_state.retry_segment_id = None
+            st.session_state.segment_id_counter = [0]  # reset global ID counter
             st.rerun()
 
     # ---------------------------------------------------------------------------
@@ -452,11 +459,13 @@ def main():
             ctx = None
             if st.session_state.mic_on:
                 webrtc_key = f"realtime-mic-{st.session_state.webrtc_key_counter}"
+                _counter = st.session_state.segment_id_counter
                 ctx = webrtc_streamer(
                     key=webrtc_key,
                     mode=WebRtcMode.SENDONLY,
                     audio_processor_factory=lambda: RealtimeSTTProcessor(
                         vad=_vad, stt=_stt, language=_lang, result_queue=_queue,
+                        segment_id_counter=_counter,
                     ),
                     media_stream_constraints={"video": False, "audio": True},
                     async_processing=True,
@@ -479,11 +488,15 @@ def main():
 
             drain_result_queue(src_lang)
 
-            # Clean up old submitted segments (keep only last 5 for memory)
-            submitted = [s for s in st.session_state.audio_segments if s["submitted"]]
-            if len(submitted) > 5:
-                for old in submitted[:-5]:
-                    st.session_state.audio_segments.remove(old)
+            # Remove ALL submitted segments immediately — they have already been
+            # appended to chat_history so there is no reason to keep them in
+            # audio_segments.  Leaving them around caused new segments from a
+            # recycled processor (which resets _segment_counter) to collide
+            # with the old IDs and have their transcription text silently
+            # written into the already-submitted (wrong) segment dict.
+            st.session_state.audio_segments = [
+                s for s in st.session_state.audio_segments if not s["submitted"]
+            ]
 
             if st.session_state.retry_segment_id is not None:
                 seg_id = st.session_state.retry_segment_id
@@ -572,10 +585,20 @@ def main():
                                     st.rerun()
 
             if st.session_state.auto_submit and st.session_state.audio_segments:
-                latest = st.session_state.audio_segments[-1]
-                if not latest.get("retried") and not latest["submitted"] and latest.get("edited_text") and latest["edited_text"].strip():
-                    st.session_state.pending_submit = latest["edited_text"]
-                    latest["submitted"] = True
+                # Scan ALL segments — not just the last one.  If the STT worker
+                # produces a new (empty) segment before the previous one finishes
+                # transcribing, the previous segment is no longer [-1] and would
+                # be silently skipped by the old [-1] check.
+                for _seg in st.session_state.audio_segments:
+                    if (
+                        not _seg.get("retried")
+                        and not _seg["submitted"]
+                        and _seg.get("edited_text")
+                        and _seg["edited_text"].strip()
+                    ):
+                        st.session_state.pending_submit = _seg["edited_text"]
+                        _seg["submitted"] = True
+                        break  # process one utterance per render cycle
 
             if st.session_state.pending_submit is not None:
                 user_input_text = st.session_state.pending_submit
@@ -642,7 +665,13 @@ def main():
                             st.warning(f"Translation to English failed: {e}")
                             english_query = raw_transcription
 
-                    pipeline_aborted = check_barge_in()
+                    # NOTE: We deliberately do NOT call check_barge_in() here.
+                    # A barge_in event from the user speaking Q2 while Q1's TTS
+                    # was playing was previously sitting in the queue and would
+                    # immediately abort the Q2 RAG run.  The only valid place to
+                    # check for barge-in is right before (and during) TTS
+                    # synthesis — not before RAG.
+                    pipeline_aborted = False
                     rag_response = ""
                     confidence = 0.0
                     confidence_label = "UNKNOWN"
@@ -750,7 +779,12 @@ def main():
                         "confidence": confidence,
                         "latency": latency,
                     })
-                    
+
+                    # Reset VAD state so residual speech frames from Q2
+                    # (captured while Q1's TTS was playing) don't bleed into Q3.
+                    if st.session_state.vad is not None:
+                        st.session_state.vad.reset()
+
                     st.rerun()
 
     # ---------------------------------------------------------------------------

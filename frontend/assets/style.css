@@ -29,7 +29,9 @@
   --font: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
-[data-theme="dark"] {
+/* Dark mode: activated via color-scheme property or manual class toggle */
+:root[data-theme="dark"],
+:root.dark-theme {
   --primary: #2a5a8c;
   --primary-light: #3a7acc;
   --primary-dark: #1a3a5c;

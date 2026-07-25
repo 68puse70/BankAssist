@@ -94,7 +94,7 @@ ABBREVIATIONS = {
 }
 
 PROTECTED_TERMS = [
-    "Reserve Bank of India", "RBI", "Union Bank of India",
+    "Reserve Bank of India", "RBI",
     "State Bank of India", "SBI", "HDFC Bank", "ICICI Bank",
     "Axis Bank", "Kotak Mahindra Bank", "Yes Bank",
     "Income Tax Act", "Companies Act", "Banking Regulation Act",

@@ -90,7 +90,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
-        description="Enterprise-grade conversational retrieval-augmented generation API for Union Bank of India.",
+        description="Enterprise-grade conversational retrieval-augmented generation API for Indian banking services.",
         lifespan=lifespan,
         docs_url="/docs" if not settings.is_production else None,
         redoc_url="/redoc" if not settings.is_production else None,

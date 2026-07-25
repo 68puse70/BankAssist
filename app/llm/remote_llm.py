@@ -163,6 +163,11 @@ class RemoteLLM:
             )
             resp.raise_for_status()
             data = resp.json()
+            if "choices" not in data or not data["choices"]:
+                err_detail = data.get("error", {}).get("message") or str(data)
+                logger.error("remote_llm_missing_choices_in_response", detail=err_detail)
+                raise LLMInferenceError(f"Remote LLM API error: {err_detail}")
+
             content = data["choices"][0]["message"]["content"]
             logger.debug(
                 "remote_llm_generate_done",

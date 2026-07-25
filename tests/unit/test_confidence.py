@@ -68,8 +68,8 @@ class TestConfidence(unittest.TestCase):
 
     def test_confidence_scorer_raises_exception_on_low_grounding(self) -> None:
         """Verify that low-grounding scores raise ConfidenceBelowThresholdError."""
-        # Long answer with NO citations at all
-        answer = "We offer various loans and savings products at Union Bank of India. Please contact your branch."
+        # Long answer with numerical claim but NO citations at all
+        answer = "We offer home loans starting at 8.50% interest rate at our bank. Please contact your nearest branch for complete details."
         citations = []
 
         with self.assertRaises(ConfidenceBelowThresholdError):

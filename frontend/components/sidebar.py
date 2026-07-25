@@ -55,12 +55,23 @@ def render_sidebar():
             st.rerun()
 
         st.markdown("### 🔊 Voice Settings")
+        enable_tts = st.checkbox(
+            "Enable Voice Output (TTS)",
+            value=st.session_state.get("enable_tts", True),
+            key="enable_tts_checkbox",
+            help="Uncheck to run fast RAG text responses without waiting for audio generation.",
+        )
+        if enable_tts != st.session_state.get("enable_tts", True):
+            st.session_state.enable_tts = enable_tts
+            st.rerun()
+
         speaker = st.selectbox(
             "TTS Speaker",
             options=SPEAKERS,
             index=SPEAKERS.index(st.session_state.get("speaker", "Rohit")),
             key="speaker_selector",
             label_visibility="collapsed",
+            disabled=not enable_tts,
         )
         if speaker != st.session_state.get("speaker", "Rohit"):
             st.session_state.speaker = speaker

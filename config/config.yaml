@@ -89,7 +89,7 @@ ingestion:
     retry_backoff_base: 2.0
     retry_backoff_max: 60.0
     concurrent_downloads: 3
-    user_agent: "BankAssist-RAG/1.0 (+https://unionbankofindia.bank.in)"
+    user_agent: "BankAssist-RAG/1.0"
 
   # Google Drive — PRIMARY source (folder: bank_docs)
   # Folder ID: 1Bsu_Ol0o6kMSP7_MLL2Pos0Ey0MyOlWJ

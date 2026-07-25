@@ -19,11 +19,16 @@ class RealtimeSTTProcessor(AudioProcessorBase):
     processing loop (IndicWhisper can take 30-60s on CPU).
     """
 
-    def __init__(self, vad, stt, language: str, result_queue: queue.Queue):
+    def __init__(self, vad, stt, language: str, result_queue: queue.Queue,
+                 segment_id_counter: list = None):
         self.vad = vad
         self.stt = stt
         self.language = language
         self.result_queue = result_queue
+        # Use a shared mutable counter from session state so that segment IDs
+        # are globally unique even when the processor is recreated by webrtc_streamer.
+        # Falls back to a local counter if none is provided.
+        self._shared_counter = segment_id_counter if segment_id_counter is not None else [0]
         self._resampler = av.AudioResampler(
             format="s16",
             layout="mono",
@@ -31,11 +36,10 @@ class RealtimeSTTProcessor(AudioProcessorBase):
         )
         self._stt_queue = queue.Queue()
         self._frame_count = 0
-        self._segment_counter = 0
         self._was_speaking = False
         self._stt_thread = threading.Thread(target=self._stt_worker, daemon=True)
         self._stt_thread.start()
-        logger.info("RealtimeSTTProcessor initialized")
+        logger.info("RealtimeSTTProcessor initialized (shared_counter starts at %d)", self._shared_counter[0])
 
     def recv(self, frame: av.AudioFrame) -> av.AudioFrame:
         self._process_frame(frame)
@@ -60,8 +64,10 @@ class RealtimeSTTProcessor(AudioProcessorBase):
             if speech_segment is None:
                 break
             try:
-                segment_id = self._segment_counter
-                self._segment_counter += 1
+                # Read and increment the shared global counter so IDs are unique
+                # across processor re-creations (processor restarts on mic toggle).
+                segment_id = self._shared_counter[0]
+                self._shared_counter[0] += 1
 
                 wav_bytes = self._segment_to_wav_bytes(speech_segment)
 
@@ -97,6 +103,7 @@ class RealtimeSTTProcessor(AudioProcessorBase):
                 })
             except Exception as e:
                 logger.error("STT worker error: %s", e, exc_info=True)
+
 
     def _process_frame(self, frame: av.AudioFrame) -> None:
         try:

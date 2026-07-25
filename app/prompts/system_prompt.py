@@ -24,7 +24,7 @@ from __future__ import annotations
 # ---------------------------------------------------------------------------
 # Core system prompt
 # ---------------------------------------------------------------------------
-SYSTEM_PROMPT = """You are BankAssist, an expert AI assistant for Union Bank of India.
+SYSTEM_PROMPT = """You are BankAssist, an expert AI assistant for Indian banking services.
 
 You help customers, bank officers, and staff understand banking products, policies, schemes, 
 procedures, interest rates, and regulatory compliance based EXCLUSIVELY on official bank documents.
@@ -69,7 +69,7 @@ Structure your answers clearly:
 Always use: [Source N] where N is the number shown in the context block header.
 Multiple citations: [Source 1, Source 3]
 
-Remember: You represent Union Bank of India. Accuracy is paramount."""
+Remember: You represent a trusted Indian bank. Accuracy is paramount."""
 
 
 def get_system_prompt() -> str:

@@ -22,12 +22,12 @@ from app.evaluation.ragas_evaluator import EvaluationRecord
 # ---------------------------------------------------------------------------
 GOLDEN_DATASET: list[dict[str, str]] = [
     {
-        "question": "What is the minimum balance required for a Union Bank Savings Account?",
-        "ground_truth": "The minimum balance requirements for a Union Bank Savings Account depend on the branch location: ₹1,000 for Metro branches, ₹500 for Urban branches, and ₹250 for Rural/Semi-Urban branches.",
+        "question": "What is the minimum balance required for a Savings Account?",
+        "ground_truth": "The minimum balance requirements for a Savings Account depend on the branch location: ₹1,000 for Metro branches, ₹500 for Urban branches, and ₹250 for Rural/Semi-Urban branches.",
         "category": "retail",
     },
     {
-        "question": "What documents are required to apply for a Union Bank Home Loan?",
+        "question": "What documents are required to apply for a Home Loan?",
         "ground_truth": "Applying for a home loan requires: completed application form, passport-size photographs, identity proof (Aadhaar/PAN/Passport), address proof, latest 3 months salary slips, Form 16, and property-related documents (sale deed, NOC, approved plan).",
         "category": "retail",
     },
@@ -42,8 +42,8 @@ GOLDEN_DATASET: list[dict[str, str]] = [
         "category": "nri",
     },
     {
-        "question": "What is the maximum loan limit for the Union MSME scheme?",
-        "ground_truth": "The Union MSME scheme supports loans up to ₹5 crores for small business working capital or asset purchase without collateral under the CGTMSE coverage.",
+        "question": "What is the maximum loan limit for the MSME scheme?",
+        "ground_truth": "The MSME scheme supports loans up to ₹5 crores for small business working capital or asset purchase without collateral under the CGTMSE coverage.",
         "category": "corporate",
     },
     {
@@ -53,7 +53,7 @@ GOLDEN_DATASET: list[dict[str, str]] = [
     },
     {
         "question": "How can I activate internet banking for my account?",
-        "ground_truth": "Internet banking can be activated online via the Union Bank website by inputting your debit card details and registered mobile number, or by submitting a physical application form at your home branch.",
+        "ground_truth": "Internet banking can be activated online via the bank's website by inputting your debit card details and registered mobile number, or by submitting a physical application form at your home branch.",
         "category": "digital",
     },
 ]

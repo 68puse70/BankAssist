@@ -26,7 +26,7 @@ with open("frontend/assets/style.css") as f:
     st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 theme = st.session_state.get("theme", "light")
-data_theme = st.markdown(f'<div data-theme="{theme}">', unsafe_allow_html=True)
+st.markdown(f'<style>:root {{ color-scheme: {theme}; }}</style>', unsafe_allow_html=True)
 
 from frontend.components.header import render_header
 from frontend.components.sidebar import render_sidebar
@@ -95,14 +95,27 @@ def wav_bytes_to_audio_array(wav_bytes: bytes) -> np.ndarray:
     return data.astype(np.float32)
 
 def check_barge_in() -> bool:
+    """Drain result_queue for barge_in messages. Returns True if user started speaking.
+    Preserves other queue items like transcriptions."""
+    barge_in_detected = False
+    requeue = []
     try:
         while True:
             item = st.session_state.result_queue.get_nowait()
             if isinstance(item, dict) and item.get("type") == "barge_in":
-                st.session_state.tts_version += 1
-                return True
+                barge_in_detected = True
+            else:
+                requeue.append(item)
     except queue.Empty:
-        return False
+        pass
+
+    for item in requeue:
+        st.session_state.result_queue.put(item)
+
+    if barge_in_detected:
+        st.session_state.tts_version += 1
+        return True
+    return False
 
 def drain_result_queue(src_lang="hi"):
     try:
@@ -229,6 +242,8 @@ if "all_transcriptions" not in st.session_state:
     st.session_state.all_transcriptions = []
 if "drain_counter" not in st.session_state:
     st.session_state.drain_counter = 0
+if "segment_id_counter" not in st.session_state:
+    st.session_state.segment_id_counter = [0]
 
 # --- Input Mode ---
 input_type = st.radio(
@@ -292,11 +307,13 @@ elif input_type == "Live Microphone":
 
     if st.session_state.mic_on:
         webrtc_key = f"realtime-mic-{st.session_state.webrtc_key_counter}"
+        _counter = st.session_state.segment_id_counter
         ctx = webrtc_streamer(
             key=webrtc_key,
             mode=WebRtcMode.SENDONLY,
             audio_processor_factory=lambda: RealtimeSTTProcessor(
                 vad=_vad, stt=_stt, language=_lang, result_queue=_queue,
+                segment_id_counter=_counter,
             ),
             media_stream_constraints={"video": False, "audio": True},
             async_processing=True,
@@ -325,6 +342,16 @@ elif input_type == "Live Microphone":
         st.write(f"**Audio events in queue:** {st.session_state.result_queue.qsize() if st.session_state.result_queue else 0}")
 
     drain_result_queue(src_lang)
+
+    # Remove ALL submitted segments immediately — they have already been
+    # appended to chat history so there is no reason to keep them in
+    # audio_segments.  Leaving them around caused new segments from a
+    # recycled processor (which resets _segment_counter) to collide
+    # with the old IDs and have their transcription text silently
+    # written into the already-submitted (wrong) segment dict.
+    st.session_state.audio_segments = [
+        s for s in st.session_state.audio_segments if not s["submitted"]
+    ]
 
     # Retry STT
     if st.session_state.retry_segment_id is not None:
@@ -432,11 +459,21 @@ elif input_type == "Live Microphone":
             st.code("\n".join(lines), language="text")
 
     if st.session_state.auto_submit and st.session_state.audio_segments:
-        latest = st.session_state.audio_segments[-1]
-        if not latest.get("retried") and not latest["submitted"] and latest.get("edited_text") and latest["edited_text"].strip():
-            st.session_state.pending_submit = latest["edited_text"]
-            latest["submitted"] = True
-            st.info(f"🚀 Auto-submitting: \"{latest['edited_text'][:60]}{'...' if len(latest['edited_text']) > 60 else ''}\"")
+        # Scan ALL segments — not just the last one.  If the STT worker
+        # produces a new (empty) segment before the previous one finishes
+        # transcribing, the previous segment is no longer [-1] and would
+        # be silently skipped by the old [-1] check.
+        for _seg in st.session_state.audio_segments:
+            if (
+                not _seg.get("retried")
+                and not _seg["submitted"]
+                and _seg.get("edited_text")
+                and _seg["edited_text"].strip()
+            ):
+                st.session_state.pending_submit = _seg["edited_text"]
+                _seg["submitted"] = True
+                st.info(f"🚀 Auto-submitting: \"{_seg['edited_text'][:60]}{'...' if len(_seg['edited_text']) > 60 else ''}\"")
+                break  # process one utterance per render cycle
 
     if st.session_state.pending_submit is not None:
         user_input_text = st.session_state.pending_submit
@@ -615,7 +652,8 @@ if query_submitted:
             pipeline_aborted = check_barge_in()
 
             # 5. TTS
-            if not pipeline_aborted:
+            enable_tts = st.session_state.get("enable_tts", True)
+            if not pipeline_aborted and enable_tts:
                 st.session_state.pipeline_status["tts"] = "running"
                 with pipeline_ph:
                     render_pipeline(st.session_state.pipeline_status)
@@ -645,6 +683,8 @@ if query_submitted:
                         st.error(f"Speech synthesis error: {e}")
 
                 st.session_state.pipeline_status["tts"] = "completed"
+            elif not pipeline_aborted and not enable_tts:
+                st.session_state.pipeline_status["tts"] = "skipped"
 
         if pipeline_aborted:
             st.info("🛑 Pipeline interrupted — new speech detected.")
@@ -733,7 +773,8 @@ if st.session_state.all_transcriptions:
         for tx in st.session_state.all_transcriptions:
             st.code(f"[{tx['time']}] Seg {tx['segment_id']}: {tx['text']}", language="text")
 
-st.markdown("</div>", unsafe_allow_html=True)
+# Theme wrapper removed — the old open/close div approach caused invalid DOM
+# and ghost text overlap when printing to PDF.
 
 # Poll the transcription queue every 1s while mic is on.
 # Placed at the bottom so the full page (header, messages, audio) is

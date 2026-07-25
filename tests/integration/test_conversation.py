@@ -39,7 +39,7 @@ class TestConversationIntegration(unittest.TestCase):
         # Setup generation mock
         mock_generate.return_value = {
             "evidence": "Passage text",
-            "answer": "Union Bank offers home loans starting at 8.40% p.a.",
+            "answer": "The bank offers home loans starting at 8.40% p.a.",
             "citations": [],
             "should_refuse": False,
         }
@@ -50,7 +50,7 @@ class TestConversationIntegration(unittest.TestCase):
         mock_validate.return_value = {
             "confidence_result": ConfidenceResult(overall_confidence=0.85, passed=True),
             "guard_result": GuardResult.PASS,
-            "final_answer": "Union Bank offers home loans starting at 8.40% p.a.",
+            "final_answer": "The bank offers home loans starting at 8.40% p.a.",
             "should_refuse": False,
         }
 
@@ -66,7 +66,7 @@ class TestConversationIntegration(unittest.TestCase):
         # Assert final answer exists and correct
         self.assertEqual(
             state.get("final_answer"),
-            "Union Bank offers home loans starting at 8.40% p.a."
+            "The bank offers home loans starting at 8.40% p.a."
         )
 
         # Verify that short term memory manager saved both turns

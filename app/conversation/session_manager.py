@@ -139,9 +139,16 @@ class SessionManager:
         and remove the session from memory.
         """
         with self._sessions_lock:
-            if session_id not in self._sessions:
-                raise SessionNotFoundError(f"Session {session_id} not found.")
-            sess = self._sessions.pop(session_id)
+            sess = self._sessions.get(session_id)
+
+        if sess is None:
+            logger.info("close_session_already_closed_or_not_found", session_id=session_id)
+            return {
+                "session_id": session_id,
+                "user_id": "unknown",
+                "summary": "Session already closed or summarized.",
+                "message": "Session was already closed.",
+            }
 
         summary_info = {}
         if self.settings.session_auto_summarize:
@@ -171,6 +178,10 @@ class SessionManager:
                     session_id=session_id,
                     error=str(exc),
                 )
+
+        # Remove active session after summarization completes
+        with self._sessions_lock:
+            self._sessions.pop(session_id, None)
 
         logger.info(
             "session_closed",

@@ -229,7 +229,7 @@ def _render_about():
 
         ---
         **Version:** 1.0.0
-        **Target:** Union Bank of India
+        **Target:** Indian Banking Services
         **Made for:** Hackathon
         """
     )

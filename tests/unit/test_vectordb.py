@@ -106,7 +106,7 @@ class TestChromaDB(unittest.TestCase):
             ),
             # Parent chunk (should NOT be retrieved in similarity search)
             EnrichedChunk(
-                text="Detailed policy document for Union Bank Home Loan scheme, updated for FY 2025-26. Eligibility guidelines, interest rate tables, and escalation paths.",
+                text="Detailed policy document for Sample Bank Home Loan scheme, updated for FY 2025-26. Eligibility guidelines, interest rate tables, and escalation paths.",
                 chunk_type="parent",
                 doc_title="Home Loans",
                 doc_category="retail",
@@ -144,13 +144,13 @@ class TestChromaDB(unittest.TestCase):
         """Verify pre-filtering query results based on metadata attributes."""
         chunks = [
             EnrichedChunk(
-                text="Union Bank retail banking interest rates are updated monthly.",
+                text="Sample Bank retail banking interest rates are updated monthly.",
                 chunk_type="child",
                 doc_category="retail",
                 doc_id="doc_retail",
             ),
             EnrichedChunk(
-                text="Union Bank corporate loan schemes support large infrastructure projects.",
+                text="Sample Bank corporate loan schemes support large infrastructure projects.",
                 chunk_type="child",
                 doc_category="corporate",
                 doc_id="doc_corp",
@@ -173,7 +173,7 @@ class TestChromaDB(unittest.TestCase):
     def test_parent_chunk_expansion(self) -> None:
         """Verify retrieval of parent chunks by parent ID list."""
         parent_chunk = EnrichedChunk(
-            text="Union Bank Home Loan Policy document (Parent context).",
+            text="Sample Bank Home Loan Policy document (Parent context).",
             chunk_type="parent",
             doc_id="doc1",
             is_parent=True,

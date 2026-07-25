@@ -34,7 +34,7 @@ class TestChunking(unittest.TestCase):
         # Build mock document section 1
         para1 = ParsedParagraph(
             block_type=BlockType.PARAGRAPH,
-            text="Union Bank of India Home Loan Policy.\nSection 1: General Eligibility.\nTo be eligible for a home loan, you must be a salaried employee aged 21 to 60. Minimum salary is ₹25,000 per month.",
+            text="Sample Bank Home Loan Policy.\nSection 1: General Eligibility.\nTo be eligible for a home loan, you must be a salaried employee aged 21 to 60. Minimum salary is ₹25,000 per month.",
             page_number=1,
         )
         section1 = DocumentSection(
@@ -66,7 +66,7 @@ class TestChunking(unittest.TestCase):
         # Build mock parsed document
         self.mock_doc = ParsedDocument(
             doc_id="test_doc_001",
-            title="Union Bank Test Policy",
+            title="Sample Bank Test Policy",
             category="retail",
             source_url="http://local/test.pdf",
             file_size_bytes=10240,
@@ -79,7 +79,7 @@ class TestChunking(unittest.TestCase):
         all_chunks = self.chunker.chunk(
             document=self.mock_doc,
             doc_id="test_doc_001",
-            doc_title="Union Bank Test Policy",
+            doc_title="Sample Bank Test Policy",
             source_url="http://local/test.pdf",
             doc_category="retail",
             doc_version=1,
@@ -110,7 +110,7 @@ class TestChunking(unittest.TestCase):
         all_chunks = self.chunker.chunk(
             document=self.mock_doc,
             doc_id="test_doc_001",
-            doc_title="Union Bank Test Policy",
+            doc_title="Sample Bank Test Policy",
             source_url="http://local/test.pdf",
             doc_category="retail",
             doc_version=1,
@@ -123,7 +123,7 @@ class TestChunking(unittest.TestCase):
 
         for chunk in child_chunks:
             self.assertEqual(chunk.doc_category, "retail")
-            self.assertEqual(chunk.doc_title, "Union Bank Test Policy")
+            self.assertEqual(chunk.doc_title, "Sample Bank Test Policy")
             self.assertTrue(len(chunk.section_path) >= 0)  # May be empty for some chunks
             self.assertTrue(chunk.token_count > 0)
 

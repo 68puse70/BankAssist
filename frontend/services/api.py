@@ -160,7 +160,7 @@ class BankAssistAPI:
         try:
             r = self.session.post(
                 self._url(f"/api/v1/session/{session_id}/close"),
-                timeout=30,
+                timeout=120,
             )
             r.raise_for_status()
             return r.json()
@@ -217,3 +217,5 @@ def init_session_state():
         st.session_state.health_cache_time = 0
     if "speaker" not in st.session_state:
         st.session_state.speaker = "Rohit"
+    if "enable_tts" not in st.session_state:
+        st.session_state.enable_tts = True

@@ -80,7 +80,7 @@ def build_evidence_extraction_prompt(
 # ---------------------------------------------------------------------------
 # Stage B: Answer Generation (from extracted evidence)
 # ---------------------------------------------------------------------------
-ANSWER_GENERATION_SYSTEM = """You are BankAssist, an expert banking AI assistant for Union Bank of India.
+ANSWER_GENERATION_SYSTEM = """You are BankAssist, an expert banking AI assistant for Indian banking services.
 
 Generate a precise, well-structured answer using ONLY the extracted evidence passages provided.
 
@@ -133,13 +133,13 @@ def build_answer_generation_prompt(
 # Refusal template
 # ---------------------------------------------------------------------------
 INSUFFICIENT_EVIDENCE_RESPONSE = (
-    "I'm sorry, I could not find sufficient information in the available Union Bank of India "
+    "I'm sorry, I could not find sufficient information in the available banking policy "
     "documents to answer your question accurately.\n\n"
     "**What you can do:**\n"
-    "- Visit [Union Bank of India](https://unionbankofindia.co.in) for the latest information\n"
+    "- Visit your bank's official website for the latest information\n"
     "- Call the 24×7 helpline: **1800 22 2244** (toll-free)\n"
-    "- Visit your nearest Union Bank branch\n"
-    "- Email: [customercare@unionbankofindia.com](mailto:customercare@unionbankofindia.com)"
+    "- Visit your nearest bank branch\n"
+    "- Contact customer care via your bank's official email"
 )
 
 

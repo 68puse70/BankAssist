@@ -19,32 +19,27 @@ from app.retriever.query_rewriter import QueryRewriter
 class TestRetrievalPipeline(unittest.TestCase):
     """Unit tests for Stage 1, Stage 2, and Stage 7 pipeline nodes."""
 
-    @patch("app.retriever.query_rewriter.get_qwen3_model")
-    def test_query_rewriter_resolves_pronouns(self, mock_llm_loader) -> None:
+    def test_query_rewriter_resolves_pronouns(self) -> None:
         """Verify that rewriter resolves coreference pronouns using history logs."""
-        mock_llm = MagicMock()
-        mock_llm.generate_text.return_value = "What is the interest rate for Union Bank savings accounts?"
-        mock_llm_loader.return_value = mock_llm
-
         rewriter = QueryRewriter()
         history = [
             {"role": "user", "content": "I want to open a savings account."},
-            {"role": "assistant", "content": "Sure, Union Bank offers competitive savings rates."}
+            {"role": "assistant", "content": "Sure, the bank offers competitive savings rates."}
         ]
         
         rewritten = rewriter.rewrite("What is the interest rate for that?", history)
         
         self.assertIn("savings account", rewritten.lower())
-        mock_llm.generate_text.assert_called_once()
 
-    @patch("app.retriever.multi_query.get_qwen3_model")
+    @patch("app.llm.qwen3_loader.get_qwen3_model")
     def test_multi_query_generator_creates_unique_variants(self, mock_llm_loader) -> None:
         """Verify that multi-query generator outputs distinct question variations."""
         mock_llm = MagicMock()
-        mock_llm.generate_text.return_value = "1. Union Bank car loan eligibility\n2. Criteria for vehicle finance"
+        mock_llm.generate_text.return_value = "1. Car loan eligibility\n2. Criteria for vehicle finance"
         mock_llm_loader.return_value = mock_llm
 
         mqg = MultiQueryGenerator()
+        mqg.settings.retrieval_multi_query = True
         variants = mqg.generate_variants("car loan criteria")
 
         self.assertTrue(len(variants) >= 2)
