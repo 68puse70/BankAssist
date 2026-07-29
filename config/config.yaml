@@ -183,7 +183,7 @@ retrieval:
 
   # Stage 5: Reranker
   reranker:
-    top_k: 8                           # Keep top-k after reranking
+    top_k: 4                           # Keep top-k after reranking
 
   # Stage 6: Contextual compression
   compression:
