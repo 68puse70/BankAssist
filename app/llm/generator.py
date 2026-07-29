@@ -119,20 +119,24 @@ class AnswerGenerator:
 
         context = retrieval_result.to_context_string(max_chunks=self.settings.llm_max_context_chunks)
 
-        # Stage A: Evidence extraction
-        t0 = time.perf_counter()
-        evidence = self._extract_evidence(context, query)
-        evidence_ms = round((time.perf_counter() - t0) * 1000, 1)
+        # Stage A: Evidence extraction (optional based on settings)
+        if self.settings.generation_evidence_extraction_enabled:
+            t0 = time.perf_counter()
+            evidence = self._extract_evidence(context, query)
+            evidence_ms = round((time.perf_counter() - t0) * 1000, 1)
 
-        if not evidence or evidence.strip().upper() == "NO_RELEVANT_EVIDENCE":
-            logger.warning("evidence_extraction_found_none", query=query[:80])
-            return GenerationResult(
-                answer=get_insufficient_evidence_response(),
-                was_refused=True,
-                refusal_reason="no_relevant_evidence",
-                evidence_latency_ms=evidence_ms,
-                latency_ms=round((time.perf_counter() - start) * 1000, 1),
-            )
+            if not evidence or evidence.strip().upper() == "NO_RELEVANT_EVIDENCE":
+                logger.warning("evidence_extraction_found_none", query=query[:80])
+                return GenerationResult(
+                    answer=get_insufficient_evidence_response(),
+                    was_refused=True,
+                    refusal_reason="no_relevant_evidence",
+                    evidence_latency_ms=evidence_ms,
+                    latency_ms=round((time.perf_counter() - start) * 1000, 1),
+                )
+        else:
+            evidence = context
+            evidence_ms = 0.0
 
         # Stage B: Answer generation
         t0 = time.perf_counter()
@@ -200,16 +204,19 @@ class AnswerGenerator:
 
         context = retrieval_result.to_context_string(max_chunks=self.settings.llm_max_context_chunks)
 
-        # Stage A: Evidence extraction (non-streaming, fast)
-        evidence = self._extract_evidence(context, query)
+        # Stage A: Evidence extraction (optional based on settings)
+        if self.settings.generation_evidence_extraction_enabled:
+            evidence = self._extract_evidence(context, query)
 
-        if not evidence or evidence.strip().upper() == "NO_RELEVANT_EVIDENCE":
-            yield json.dumps({
-                "type": "error",
-                "content": get_insufficient_evidence_response(),
-                "refused": True,
-            })
-            return
+            if not evidence or evidence.strip().upper() == "NO_RELEVANT_EVIDENCE":
+                yield json.dumps({
+                    "type": "error",
+                    "content": get_insufficient_evidence_response(),
+                    "refused": True,
+                })
+                return
+        else:
+            evidence = context
 
         # Stage B: Streaming answer generation
         answer_prompt = build_answer_generation_prompt(evidence, query, history)

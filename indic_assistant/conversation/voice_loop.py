@@ -18,7 +18,7 @@ import numpy as np
 from indic_assistant.speech.stt import SpeechToText
 from indic_assistant.speech.vad import VADManager
 from indic_assistant.speech.microphone import MicrophoneStream
-from indic_assistant.speech.realtime_stt import RealtimeSTTProcessor
+from indic_assistant.speech.realtime_stt import RealtimeSTTLoop
 from indic_assistant.translation.translator import Translator
 from indic_assistant.tts.factory import get_tts_engine
 from indic_assistant.utils.audio import AudioPlayer
@@ -47,7 +47,7 @@ class VoiceConversationLoop:
     Main orchestrator for continuous voice conversation with RAG backend.
     
     Flow per turn:
-    1. Wait for speech utterance (via RealtimeSTTProcessor)
+    1. Wait for speech utterance (via RealtimeSTTLoop)
     2. Translate to English
     3. Query RAG API with conversation history
     4. Translate response back to target language
@@ -83,7 +83,7 @@ class VoiceConversationLoop:
         self.conversation_history: list[dict] = []  # [{"role": "user/assistant", "content": "..."}]
         self._current_turn_audio: list[np.ndarray] = []
         self._barge_in_occurred = False
-        self._stt_processor: Optional[RealtimeSTTProcessor] = None
+        self._stt_processor: Optional[RealtimeSTTLoop] = None
         
         # Speaker management
         self.speaker_descriptions = SPEAKER_DESCRIPTIONS
@@ -108,7 +108,7 @@ class VoiceConversationLoop:
         self.stt._load_model()
         
         # Create and start STT processor
-        self._stt_processor = RealtimeSTTProcessor(
+        self._stt_processor = RealtimeSTTLoop(
             stt_engine=self.stt,
             vad_manager=self.vad,
             microphone_stream=self.mic,

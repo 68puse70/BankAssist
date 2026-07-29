@@ -56,10 +56,20 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     logger.info("bankassist_rag_starting_lifespan", app_name=settings.app_name)
 
-    # 1. Warm up vector DB connection pool
+    # 1. Warm up vector DB connection pool, BM25 index, and retrieval GPU models
     try:
         ChromaStore()
         logger.info("vectordb_connection_established")
+        from app.retriever.pipeline import RetrievalPipeline  # noqa: PLC0415
+        pipeline = RetrievalPipeline()
+        logger.info("warming_up_bm25_index...")
+        pipeline.hybrid_retriever._get_bm25_index()
+        logger.info("bm25_index_warmed_up")
+
+        logger.info("warming_up_retrieval_models...")
+        pipeline.hybrid_retriever.embedder.load_model()
+        pipeline.reranker.load_model()
+        logger.info("retrieval_models_warmed_up")
     except Exception as exc:
         logger.error("vectordb_connection_failed", error=str(exc))
 

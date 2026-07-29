@@ -408,6 +408,9 @@ class Settings(BaseSettings):
     # -----------------------------------------------------------------------
     # Generation / Confidence
     # -----------------------------------------------------------------------
+    generation_evidence_extraction_enabled: bool = Field(
+        default=_yaml("generation.evidence_extraction.enabled", True)
+    )
     llm_max_context_chunks: int = Field(
         default=_yaml("generation.max_context_chunks", 3)
     )

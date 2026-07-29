@@ -22,6 +22,7 @@ class TestRetrievalPipeline(unittest.TestCase):
     def test_query_rewriter_resolves_pronouns(self) -> None:
         """Verify that rewriter resolves coreference pronouns using history logs."""
         rewriter = QueryRewriter()
+        rewriter.settings.retrieval_query_rewrite = True
         history = [
             {"role": "user", "content": "I want to open a savings account."},
             {"role": "assistant", "content": "Sure, the bank offers competitive savings rates."}

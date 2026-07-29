@@ -74,7 +74,7 @@ models:
     # Remote LLM settings (used when mode = "remote")
     remote:
       base_url: "https://openrouter.ai/api/v1"
-      model: "nvidia/nemotron-3-ultra-550b-a55b:free"
+      model: "google/gemma-2-9b-it:free"
       api_key: "[ENCRYPTION_KEY]"                      # Set via OPENROUTER_API_KEY env var
 
 # -----------------------------------------------------------------------------

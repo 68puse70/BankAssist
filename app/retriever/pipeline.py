@@ -238,11 +238,12 @@ class RetrievalPipeline:
             candidates=len(candidates),
         )
 
-        # --- VRAM Handoff: Unload embedder to free GPU for reranker ---
-        try:
-            self.hybrid_retriever.embedder.unload_model()
-        except Exception as exc:
-            logger.warning("embedder_unload_failed", error=str(exc))
+        # --- VRAM Handoff: Unload embedder to free GPU for local LLM (only in local mode) ---
+        if self.settings.llm_mode == "local":
+            try:
+                self.hybrid_retriever.embedder.unload_model()
+            except Exception as exc:
+                logger.warning("embedder_unload_failed", error=str(exc))
 
         # ------------------------------------------------------------------
         # Stage 5: Cross-Encoder Reranking
@@ -256,11 +257,12 @@ class RetrievalPipeline:
         stage_counts["stage5_reranked"] = len(reranked)
         logger.debug("stage5_done_ms", ms=round((time.perf_counter() - t0) * 1000, 1))
 
-        # --- VRAM Handoff: Unload reranker to free GPU for LLM ---
-        try:
-            self.reranker.unload_model()
-        except Exception as exc:
-            logger.warning("reranker_unload_failed", error=str(exc))
+        # --- VRAM Handoff: Unload reranker to free GPU for local LLM (only in local mode) ---
+        if self.settings.llm_mode == "local":
+            try:
+                self.reranker.unload_model()
+            except Exception as exc:
+                logger.warning("reranker_unload_failed", error=str(exc))
 
         # ------------------------------------------------------------------
         # Stage 6: Contextual Compression (deduplication)
