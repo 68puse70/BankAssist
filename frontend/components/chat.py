@@ -1,5 +1,54 @@
 import json
+import re
 import streamlit as st
+
+
+def _linkify_sources(content: str, citations: list[dict]) -> str:
+    """Replace [Source N] markers in *content* with clickable HTML links.
+
+    Each marker becomes a styled superscript link pointing to the citation's
+    ``source_url``.  If a citation has no URL the marker is left as-is.
+    """
+    if not citations:
+        return content
+
+    # Build a map: source_number -> citation dict
+    url_map: dict[int, dict] = {}
+    for cite in citations:
+        num = cite.get("source_number")
+        if num is not None:
+            url_map[int(num)] = cite
+
+    def _replace(match: re.Match) -> str:
+        # match.group(1) contains the number(s) like "1" or "1, 2"
+        nums_str = match.group(1)
+        parts = []
+        for num_s in nums_str.split(","):
+            num_s = num_s.strip()
+            try:
+                num = int(num_s)
+            except ValueError:
+                parts.append(f"[Source {num_s}]")
+                continue
+
+            cite = url_map.get(num)
+            url = cite.get("source_url") if cite else None
+            title = cite.get("doc_title", "") if cite else ""
+            tooltip = f"{title}" if title else f"Source {num}"
+
+            if url:
+                parts.append(
+                    f'<a href="{url}" target="_blank" rel="noopener noreferrer" '
+                    f'title="{tooltip}" '
+                    f'style="color:var(--primary-color, #1976d2);font-weight:600;'
+                    f'text-decoration:none;border-bottom:1px dashed currentColor;">'
+                    f'[Source&nbsp;{num}]</a>'
+                )
+            else:
+                parts.append(f"[Source {num}]")
+        return " ".join(parts)
+
+    return re.sub(r'\[Source\s+([\d,\s]+)\]', _replace, content, flags=re.IGNORECASE)
 
 
 def render_chat_messages(messages):
@@ -9,7 +58,14 @@ def render_chat_messages(messages):
         timestamp = msg.get("timestamp", "")
 
         with st.chat_message(role):
-            st.markdown(content)
+            # For assistant messages, turn [Source N] into clickable links
+            if role == "assistant":
+                extra = msg.get("extra", {})
+                citations = extra.get("citations", [])
+                display_content = _linkify_sources(content, citations)
+                st.markdown(display_content, unsafe_allow_html=True)
+            else:
+                st.markdown(content)
 
             meta_cols = st.columns([1, 4])
             with meta_cols[0]:
@@ -45,17 +101,27 @@ def render_chat_messages(messages):
                     if citations:
                         with st.expander(f"📎 Sources ({len(citations)})", expanded=False):
                             for cite in citations:
-                                st.markdown(
-                                    f"""
-                                    <span class="source-chip">
-                                    📄 {cite.get('doc_title', 'Unknown')}
-                                    <span class="score">p.{cite.get('page', '?')}</span>
-                                    </span>
-                                    """,
-                                    unsafe_allow_html=True,
-                                )
-                                if cite.get("snippet"):
-                                    st.caption(cite["snippet"][:200])
+                                source_url = cite.get("source_url", "")
+                                doc_title = cite.get("doc_title", "Unknown")
+                                page = cite.get("page", cite.get("page_number", "?"))
+                                if source_url:
+                                    chip_html = (
+                                        f'<a href="{source_url}" target="_blank" '
+                                        f'rel="noopener noreferrer" '
+                                        f'style="text-decoration:none;">'
+                                        f'<span class="source-chip">'
+                                        f'📄 {doc_title} '
+                                        f'<span class="score">p.{page}</span>'
+                                        f'</span></a>'
+                                    )
+                                else:
+                                    chip_html = (
+                                        f'<span class="source-chip">'
+                                        f'📄 {doc_title} '
+                                        f'<span class="score">p.{page}</span>'
+                                        f'</span>'
+                                    )
+                                st.markdown(chip_html, unsafe_allow_html=True)
 
                 if role == "user":
                     audio_meta = msg.get("audio_meta", {})

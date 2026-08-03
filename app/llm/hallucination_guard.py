@@ -240,9 +240,15 @@ class HallucinationGuard:
 
     @staticmethod
     def _extract_numerical_sentences(text: str) -> list[str]:
-        """Extract sentences that contain numbers, percentages, or currency values."""
+        """Extract sentences that contain numerical claims (ignoring [Source N] citation tags)."""
         sentences = re.split(r'(?<=[.!?])\s+', text)
         numerical_pattern = re.compile(
-            r'\d+(?:\.\d+)?(?:\s*%|\s*p\.a\.|\s*₹|\s*lakh|\s*crore|\s*years|\s*months|\s*days)?'
+            r'\b\d+(?:\.\d+)?(?:\s*%|\s*p\.a\.|\s*₹|\s*lakh|\s*crore|\s*years|\s*months|\s*days|\s*rs|\s*inr)?\b',
+            re.IGNORECASE,
         )
-        return [s for s in sentences if numerical_pattern.search(s)]
+        result = []
+        for s in sentences:
+            clean_s = re.sub(r'\[Source\s+[\d,\s]+\]', '', s, flags=re.IGNORECASE)
+            if numerical_pattern.search(clean_s):
+                result.append(s)
+        return result

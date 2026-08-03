@@ -34,7 +34,10 @@ import torch
 
 from app.config.settings import get_settings
 from app.llm.qwen3_loader import get_qwen3_model
+from app.llm.remote_llm import RemoteLLM
 from app.prompts.evidence_extraction_prompt import (
+    ANSWER_GENERATION_SYSTEM,
+    EVIDENCE_EXTRACTION_SYSTEM,
     build_answer_generation_prompt,
     build_evidence_extraction_prompt,
     get_insufficient_evidence_response,
@@ -91,6 +94,7 @@ class AnswerGenerator:
     def __init__(self) -> None:
         self.settings = get_settings()
         self._llm = get_qwen3_model()
+        self._is_remote = isinstance(self._llm, RemoteLLM)
 
     # -----------------------------------------------------------------------
     # Synchronous generation
@@ -144,6 +148,7 @@ class AnswerGenerator:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         answer = self._generate_answer(evidence, query, history)
+        answer = self._clean_and_normalize_answer(answer)
         answer_ms = round((time.perf_counter() - t0) * 1000, 1)
 
         # Extract citations from answer
@@ -152,6 +157,7 @@ class AnswerGenerator:
         # Fallback: inject citations if the LLM forgot them
         if not citations and len(answer) > 100:
             answer, citations = self._inject_citations(answer, retrieval_result)
+            answer = self._clean_and_normalize_answer(answer)
 
         total_ms = round((time.perf_counter() - start) * 1000, 1)
 
@@ -219,15 +225,26 @@ class AnswerGenerator:
             evidence = context
 
         # Stage B: Streaming answer generation
-        answer_prompt = build_answer_generation_prompt(evidence, query, history)
+        if self._is_remote:
+            user_content = (
+                f"=== Extracted Evidence ===\n\n{evidence}\n\n"
+                f"=== Question ===\n\n{query}"
+            )
+            stream_prompt = user_content
+            stream_system = ANSWER_GENERATION_SYSTEM
+        else:
+            stream_prompt = build_answer_generation_prompt(evidence, query, history)
+            stream_system = None
+
         full_answer = []
 
         try:
-            for token in self._llm.stream_generate(answer_prompt):
+            stream_kwargs = {"system_prompt": stream_system} if stream_system else {}
+            for token in self._llm.stream_generate(stream_prompt, **stream_kwargs):
                 full_answer.append(token)
                 yield json.dumps({"type": "token", "content": token})
 
-            complete_answer = "".join(full_answer)
+            complete_answer = self._clean_and_normalize_answer("".join(full_answer))
             citations = self._extract_citations(complete_answer, retrieval_result)
 
             yield json.dumps({
@@ -255,15 +272,58 @@ class AnswerGenerator:
     def _extract_evidence(self, context: str, query: str) -> str:
         """Run Stage A: evidence extraction."""
         try:
-            prompt = build_evidence_extraction_prompt(context, query)
-            evidence = self._llm.generate_text(
-                prompt=prompt,
-                max_new_tokens=self.settings.llm_max_new_tokens,
-                temperature=0.05,
-                do_sample=False,
-            )
+            if self._is_remote:
+                user_content = (
+                    f"=== Context Chunks ===\n\n{context}\n\n"
+                    f"=== Question ===\n\n{query}\n\n"
+                    f"=== Relevant Evidence Passages (verbatim quotes with citations) ==="
+                )
+                evidence = self._llm.generate_text(
+                    prompt=user_content,
+                    system_prompt=EVIDENCE_EXTRACTION_SYSTEM,
+                    max_new_tokens=self.settings.llm_max_new_tokens,
+                    temperature=0.05,
+                    do_sample=False,
+                )
+            else:
+                prompt = build_evidence_extraction_prompt(context, query)
+                evidence = self._llm.generate_text(
+                    prompt=prompt,
+                    max_new_tokens=self.settings.llm_max_new_tokens,
+                    temperature=0.05,
+                    do_sample=False,
+                )
             logger.debug("evidence_extracted", evidence_len=len(evidence))
-            return evidence.strip()
+
+            # Strip <think> tags and planning leaks
+            evidence = re.sub(r"<think>.*?</think>", "", evidence, flags=re.DOTALL).strip()
+            clean_lines = []
+            _REASONING_PATTERNS = [
+                r"^===",
+                r"(?i)^we need to",
+                r"(?i)^we must",
+                r"(?i)^we'll select",
+                r"(?i)^let's ",
+                r"(?i)^let me ",
+                r"(?i)^the question is",
+                r"(?i)^the user wants",
+                r"(?i)^the context includes",
+                r"(?i)^likely they want",
+                r"(?i)^so we can extract",
+                r"(?i)^exact text from evidence",
+                r"(?i)^up to \d+ passages",
+            ]
+            for line in evidence.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    clean_lines.append(line)
+                    continue
+                if any(re.search(pat, stripped) for pat in _REASONING_PATTERNS):
+                    continue
+                clean_lines.append(line)
+
+            cleaned = "\n".join(clean_lines).strip()
+            return cleaned if cleaned else evidence.strip()
         except Exception as exc:
             logger.warning("evidence_extraction_failed", error=str(exc))
             return ""  # Fallback to direct answer generation
@@ -276,17 +336,75 @@ class AnswerGenerator:
     ) -> str:
         """Run Stage B: answer generation from extracted evidence."""
         try:
-            prompt = build_answer_generation_prompt(evidence, query, history)
-            answer = self._llm.generate_text(
-                prompt=prompt,
-                max_new_tokens=self.settings.llm_max_new_tokens,
-                temperature=self.settings.llm_temperature,
-                do_sample=self.settings.llm_do_sample,
-            )
+            if self._is_remote:
+                user_content = (
+                    f"=== Extracted Evidence ===\n\n{evidence}\n\n"
+                    f"=== Question ===\n\n{query}"
+                )
+                answer = self._llm.generate_text(
+                    prompt=user_content,
+                    system_prompt=ANSWER_GENERATION_SYSTEM,
+                    max_new_tokens=self.settings.llm_max_new_tokens,
+                    temperature=self.settings.llm_temperature,
+                    do_sample=self.settings.llm_do_sample,
+                )
+            else:
+                prompt = build_answer_generation_prompt(evidence, query, history)
+                answer = self._llm.generate_text(
+                    prompt=prompt,
+                    max_new_tokens=self.settings.llm_max_new_tokens,
+                    temperature=self.settings.llm_temperature,
+                    do_sample=self.settings.llm_do_sample,
+                )
             return answer.strip()
         except Exception as exc:
             logger.error("answer_generation_failed", error=str(exc))
             raise LLMInferenceError(f"Answer generation failed: {exc}") from exc
+
+    def _clean_and_normalize_answer(self, answer: str) -> str:
+        """Normalize answer text, strip <think> tags, and fix citations."""
+        if not answer:
+            return ""
+
+        # 0. Strip reasoning <think>...</think> blocks from models
+        answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
+
+        # 1. Strip leading planning/reasoning commentary lines
+        lines = answer.splitlines()
+        filtered_lines = []
+        skip_reasoning = True
+        for line in lines:
+            stripped = line.strip()
+            if skip_reasoning:
+                if (
+                    stripped.startswith("We need")
+                    or stripped.startswith("We'll select")
+                    or stripped.startswith("Let's locate")
+                    or stripped.startswith("From Source")
+                    or "up to 10 passages" in stripped.lower()
+                    or "verbatim as in the source" in stripped.lower()
+                ):
+                    continue
+                else:
+                    skip_reasoning = False
+            filtered_lines.append(line)
+
+        answer = "\n".join(filtered_lines).strip()
+
+        # 2. Normalize Asian full-width brackets 【Source X】 to standard [Source X]
+        answer = re.sub(r'【\s*Source\s*(\d+)\s*】', r'[Source \1]', answer, flags=re.IGNORECASE)
+        
+        # 3. Merge orphan citation lines onto the preceding text line
+        answer = re.sub(r'(?<=\S)\n+(\s*\[Source\s+[\d,\s]+\])', r' \1', answer, flags=re.IGNORECASE)
+        
+        # 4. Group consecutive citations: [Source 1][Source 2] -> [Source 1, Source 2]
+        def _group_citations(match):
+            sources = re.findall(r'\d+', match.group(0))
+            unique_sorted = sorted(list(dict.fromkeys(map(int, sources))))
+            return f"[Source {', '.join(map(str, unique_sorted))}]"
+
+        answer = re.sub(r'(?:\[Source\s+[\d,\s]+\]\s*){2,}', _group_citations, answer, flags=re.IGNORECASE)
+        return answer.strip()
 
     def _extract_citations(
         self,

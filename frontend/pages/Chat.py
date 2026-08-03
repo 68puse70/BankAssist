@@ -30,7 +30,7 @@ st.markdown(f'<style>:root {{ color-scheme: {theme}; }}</style>', unsafe_allow_h
 
 from frontend.components.header import render_header
 from frontend.components.sidebar import render_sidebar
-from frontend.components.chat import render_chat_messages
+from frontend.components.chat import render_chat_messages, _linkify_sources
 from frontend.components.pipeline import render_pipeline
 from frontend.components.retrieval import render_intermediate_results, render_retrieval_explorer
 from frontend.components.metrics import render_metric_cards
@@ -610,22 +610,10 @@ if query_submitted:
 
         if not pipeline_aborted and rag_response:
             st.subheader("RAG Core Response (English)")
-            st.write(rag_response)
+            st.markdown(_linkify_sources(rag_response, citations), unsafe_allow_html=True)
 
-            if citations:
-                with st.expander("📚 Chunks Retrieved & Cited"):
-                    for cite in citations:
-                        page_str = f"Page {cite['page_number']}" if cite.get("page_number") else ""
-                        section_str = f"Section: {cite['section_path']}" if cite.get("section_path") else ""
-                        parts = [p for p in [page_str, section_str] if p]
-                        meta = f" ({', '.join(parts)})" if parts else ""
-                        st.markdown(
-                            f"**{cite.get('doc_title', 'Document')}**{meta}"
-                        )
-                        if cite.get("source_url"):
-                            st.caption(f"URL: {cite['source_url']}")
-                        if cite.get("snippet"):
-                            st.caption(cite["snippet"][:300])
+
+
 
             st.metric(
                 "Safety Grounding Confidence",
@@ -646,7 +634,7 @@ if query_submitted:
                 clean_rag_response = strip_markdown(rag_response)
                 translated_response = translator.translate_from_english(clean_rag_response, src_lang)
                 st.subheader(f"Response in {SUPPORTED_LANGUAGES.get(src_lang, src_lang)}")
-                st.write(translated_response)
+                st.markdown(_linkify_sources(translated_response, citations), unsafe_allow_html=True)
             except Exception as e:
                 st.warning(f"Translation back failed: {e}")
                 translated_response = rag_response

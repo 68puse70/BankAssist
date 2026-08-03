@@ -118,10 +118,26 @@ def render_sidebar():
                     st.error(result["error"])
                 else:
                     st.session_state.last_summary = result.get("summary", "")
+                    st.session_state.last_quality_score = result.get("quality_score")
+                    st.session_state.last_quality_label = result.get("quality_label")
                     st.success("Session closed and summarized!")
 
             if st.session_state.get("last_summary"):
                 with st.expander("📄 Last Session Summary", expanded=False):
+                    # Show quality badge if available
+                    q_score = st.session_state.get("last_quality_score")
+                    q_label = st.session_state.get("last_quality_label")
+                    if q_score is not None and q_label is not None:
+                        label_colors = {
+                            "EXCELLENT": "🟢",
+                            "GOOD": "🔵",
+                            "FAIR": "🟡",
+                            "POOR": "🔴",
+                        }
+                        emoji = label_colors.get(q_label, "⚪")
+                        st.caption(
+                            f"{emoji} **Summary Quality**: {q_label} ({q_score:.1%})"
+                        )
                     st.markdown(st.session_state.last_summary)
 
         st.divider()

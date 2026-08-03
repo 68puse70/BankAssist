@@ -26,6 +26,8 @@ class SessionSummaryResponse(BaseModel):
     user_id: str
     summary: str | None = None
     long_term_memory_id: str | None = None
+    quality_score: float | None = None
+    quality_label: str | None = None
     message: str
 
 
@@ -107,6 +109,8 @@ async def close_session_endpoint(
             user_id=results["user_id"],
             summary=results.get("summary"),
             long_term_memory_id=results.get("long_term_memory_id"),
+            quality_score=results.get("quality_score"),
+            quality_label=results.get("quality_label"),
             message="Session terminated and conversation summarized successfully.",
         )
 

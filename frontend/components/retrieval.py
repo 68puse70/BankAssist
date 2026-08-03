@@ -8,26 +8,15 @@ def render_retrieval_explorer(citations, confidence=None):
     st.markdown("### 🔎 Retrieval Explorer")
 
     for i, cite in enumerate(citations):
-        with st.expander(
-            f"📄 {cite.get('doc_title', 'Document')} — "
-            f"Score: {cite.get('score', 'N/A')}",
-            expanded=(i == 0),
-        ):
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                st.metric("Source Number", cite.get("source_number", "?"))
-            with col2:
-                st.metric("Page", cite.get("page", "?"))
-            with col3:
-                st.metric("Section", cite.get("section", "—") or "—")
+        source_num = cite.get("source_number", "?")
+        doc_title = cite.get("doc_title", "Document")
+        source_url = cite.get("source_url") or cite.get("url", "")
 
-            if cite.get("doc_title"):
-                st.caption(f"**Document:** {cite['doc_title']}")
-            if cite.get("url"):
-                st.caption(f"**URL:** {cite['url']}")
-            if cite.get("snippet"):
-                st.markdown("**Match:**")
-                st.info(cite["snippet"])
+        with st.expander(f"📄 Source {source_num} — {doc_title}", expanded=(i == 0)):
+            if source_url:
+                st.markdown(f"🔗 [Open Document]({source_url})")
+            else:
+                st.caption("No URL available")
 
     if confidence is not None:
         st.markdown("#### Confidence Assessment")

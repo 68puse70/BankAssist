@@ -63,7 +63,7 @@ models:
     quantization: "4bit"               # none | 4bit | 8bit
     device: "cuda"
     max_length: 2048
-    max_new_tokens: 1024
+    max_new_tokens: 1536
     temperature: 0.1
     top_p: 0.9
     do_sample: false
@@ -74,7 +74,7 @@ models:
     # Remote LLM settings (used when mode = "remote")
     remote:
       base_url: "https://openrouter.ai/api/v1"
-      model: "google/gemma-2-9b-it:free"
+      model: "nvidia/nemotron-3-super-120b-a12b:free"
       api_key: "[ENCRYPTION_KEY]"                      # Set via OPENROUTER_API_KEY env var
 
 # -----------------------------------------------------------------------------
@@ -171,10 +171,10 @@ retrieval:
 
   # Stage 3: Hybrid retrieval
   hybrid:
-    dense_top_k: 20
-    sparse_top_k: 20
+    dense_top_k: 10
+    sparse_top_k: 10
     rrf_k: 60                          # RRF constant
-    final_top_k: 10
+    final_top_k: 6
     bm25_enabled: true
 
   # Stage 4: Metadata filtering
@@ -183,7 +183,7 @@ retrieval:
 
   # Stage 5: Reranker
   reranker:
-    top_k: 4                           # Keep top-k after reranking
+    top_k: 3                           # Keep top-k after reranking
 
   # Stage 6: Contextual compression
   compression:

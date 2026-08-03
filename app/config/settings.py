@@ -597,7 +597,7 @@ class Settings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """
-    Return the singleton Settings instance.
+    Return the singleton Settings instance (reads config/config.yaml & prompt templates).
     Cached after first call — do not call during module import;
     call inside functions or use FastAPI Depends.
     """

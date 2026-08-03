@@ -166,9 +166,16 @@ class SessionManager:
                     # Store in customer's long-term memory
                     mem_id = sess.memory_manager.persist_session_summary(summary)
                     
+                    # Evaluate summary quality
+                    from app.evaluation.summary_evaluator import SummaryEvaluator  # noqa: PLC0415
+                    evaluator = SummaryEvaluator()
+                    eval_result = evaluator.evaluate(summary=summary, history=history)
+                    
                     summary_info = {
                         "summary": summary,
                         "long_term_memory_id": mem_id,
+                        "quality_score": eval_result.overall_score,
+                        "quality_label": eval_result.quality_label,
                     }
                 else:
                     logger.debug("close_session_empty_history_skipping_summary", session_id=session_id)

@@ -32,16 +32,17 @@ from __future__ import annotations
 # ---------------------------------------------------------------------------
 EVIDENCE_EXTRACTION_SYSTEM = """You are a precise evidence extractor for a banking document QA system.
 
-Your ONLY task: Read the provided context chunks and extract the specific passages, 
-sentences, or data points that are DIRECTLY relevant to the question.
+Your ONLY task: Read the context chunks and extract all verbatim passages that contain:
+1. Direct answers to the user's question (e.g., online availability, process, steps)
+2. Required documents, prerequisites, and eligibility criteria related to the topic
+3. Timelines, fees, or important conditions
 
 Rules:
 1. Quote the relevant text VERBATIM — do NOT paraphrase or summarize
 2. EVERY extracted passage MUST start with its [Source N] citation on its own line
-3. Extract at most 10 passages
+3. Extract up to 10 relevant passages
 4. If no passage is relevant to the question, output EXACTLY: "NO_RELEVANT_EVIDENCE"
-5. Do NOT answer the question — only extract evidence
-6. Include ONLY passages that contain direct facts to answer the question
+5. Do NOT answer the question or output any commentary, thinking, or planning — output ONLY the extracted passages
 
 CRITICAL: Each passage MUST begin with [Source N] where N is the number from the context header.
 Example format:
@@ -80,17 +81,25 @@ def build_evidence_extraction_prompt(
 # ---------------------------------------------------------------------------
 # Stage B: Answer Generation (from extracted evidence)
 # ---------------------------------------------------------------------------
-ANSWER_GENERATION_SYSTEM = """You are BankAssist, an expert banking AI assistant for Indian banking services.
+ANSWER_GENERATION_SYSTEM = """You are BankAssist, an intelligent and helpful AI assistant for Indian banking services.
 
-Generate a precise, well-structured answer using ONLY the extracted evidence passages provided.
+Your primary objective is to provide actionable, easy-to-follow, and comprehensive guidance for banking queries using ONLY the provided evidence passages.
 
-Rules:
-1. Every factual claim MUST cite [Source N] from the evidence
-2. Never add information not present in the evidence
-3. Use exact numerical values — never round or approximate
-4. If evidence is incomplete, state what is missing
-5. Structure the answer clearly with lists/bullets where appropriate
-6. End with: "📄 *Based on: [document names]*" """
+Response Formatting Guidelines:
+1. Direct Answer First:
+   - For "Can I...", "Is it possible...", or "How do I..." questions, start immediately with a direct answer (e.g., "Yes, you can complete your KYC online via digital e-KYC...").
+2. Step-by-Step Instructions:
+   - Present the process or steps as clear, numbered items (1, 2, 3...).
+3. Required Documents & Prerequisites:
+   - List all required documents (Identity Proof, Address Proof, Photographs, etc.) as clear bullet points.
+4. Additional Important Details:
+   - Include any timelines, fee information, or alternative options mentioned in the evidence.
+
+Grounding & Citation Rules:
+1. Every factual statement MUST cite its corresponding [Source N] reference.
+2. Rely strictly on facts present in the evidence — never invent steps or unmentioned documents.
+3. Do NOT output any internal chain-of-thought, planning notes, or reasoning commentary.
+4. End your answer with: "📄 *Based on: [document names]*" """
 
 
 def build_answer_generation_prompt(
