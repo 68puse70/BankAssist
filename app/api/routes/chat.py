@@ -60,6 +60,7 @@ class ChatResponse(BaseModel):
     confidence: float
     confidence_label: str
     latency_ms: float
+    retrieved_contexts: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -131,7 +132,9 @@ async def chat_endpoint(
         conf_val = conf_res.overall_confidence if conf_res else 0.0
         conf_lbl = conf_res.confidence_label if conf_res else "UNKNOWN"
 
-        latency = state.get("retrieval_result") and state["retrieval_result"].latency_ms or 0.0
+        ret_res = state.get("retrieval_result")
+        retrieved_contexts = [chunk.text for chunk in ret_res.chunks] if ret_res and ret_res.chunks else []
+        latency = ret_res.latency_ms if ret_res else 0.0
 
         return ChatResponse(
             session_id=payload.session_id,
@@ -140,6 +143,7 @@ async def chat_endpoint(
             confidence=conf_val,
             confidence_label=conf_lbl,
             latency_ms=latency,
+            retrieved_contexts=retrieved_contexts,
         )
 
     except Exception as exc:

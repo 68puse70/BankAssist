@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import time
 from typing import Any, Generator
 
@@ -19,54 +20,6 @@ _BASE_DELAY_S = 5.0
 _MAX_DELAY_S = 60.0
 
 
-def _retry_with_backoff(
-    func: callable,
-    *args: Any,
-    **kwargs: Any,
-) -> requests.Response:
-    """
-    Call *func* with retry + exponential backoff on HTTP 429.
-    Uses Retry-After header if present; otherwise exponential backoff + jitter.
-    """
-    for attempt in range(_MAX_RETRIES + 1):
-        try:
-            resp = func(*args, **kwargs)
-            if resp.status_code != 429:
-                return resp
-
-            # 429 — retry
-            if attempt >= _MAX_RETRIES:
-                logger.error("remote_llm_rate_limit_exhausted", retries=_MAX_RETRIES)
-                resp.raise_for_status()  # will raise HTTPError
-
-            retry_after = _parse_retry_after(resp) or min(
-                _BASE_DELAY_S * (2 ** attempt) + random.uniform(0, 1),
-                _MAX_DELAY_S,
-            )
-            logger.warning(
-                "remote_llm_rate_limit_retrying",
-                attempt=attempt + 1,
-                max_retries=_MAX_RETRIES,
-                delay_s=round(retry_after, 1),
-            )
-            time.sleep(retry_after)
-
-        except (requests.ConnectionError, requests.Timeout) as exc:
-            if attempt >= _MAX_RETRIES:
-                raise
-            delay = min(_BASE_DELAY_S * (2 ** attempt) + random.uniform(0, 1), _MAX_DELAY_S)
-            logger.warning(
-                "remote_llm_retryable_error",
-                error=str(exc),
-                attempt=attempt + 1,
-                delay_s=round(delay, 1),
-            )
-            time.sleep(delay)
-
-    # Should not reach here
-    raise RuntimeError("unreachable")
-
-
 def _parse_retry_after(resp: requests.Response) -> float | None:
     val = resp.headers.get("Retry-After")
     if val is None:
@@ -79,27 +32,91 @@ def _parse_retry_after(resp: requests.Response) -> float | None:
 
 class RemoteLLM:
     """
-    OpenAI-compatible remote LLM client.
+    OpenAI-compatible remote LLM client with automatic multi-key rotation.
     Replicates the Qwen3Model interface so it can be swapped in transparently.
     """
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.api_key = (
-            self.settings.llm_remote_api_key
-            or os.getenv("OPENROUTER_API_KEY")
-            or ""
-        )
         self.base_url = self.settings.llm_remote_base_url.rstrip("/")
         self.model = self.settings.llm_remote_model
         self._default_max_tokens = self.settings.llm_max_new_tokens
+
+        self.api_keys: list[str] = self._collect_api_keys()
+        self.current_key_index: int = 0
 
         logger.info(
             "remote_llm_initialized",
             provider=self.base_url,
             model=self.model,
-            has_key=bool(self.api_key),
+            num_keys=len(self.api_keys),
+            active_key_hint=self.api_key[:12] + "..." if self.api_key else "None",
         )
+
+    def _collect_api_keys(self) -> list[str]:
+        keys: list[str] = []
+
+        def _add_candidates(val: str | None) -> None:
+            if not val:
+                return
+            for chunk in re.split(r"[,;\n]+", str(val)):
+                k = chunk.strip()
+                if (
+                    k
+                    and not k.startswith("#")
+                    and k != "[ENCRYPTION_KEY]"
+                    and k not in keys
+                ):
+                    keys.append(k)
+
+        # Primary settings & env vars
+        _add_candidates(self.settings.llm_remote_api_key)
+        _add_candidates(os.getenv("LLM_REMOTE_API_KEY"))
+        _add_candidates(os.getenv("OPENROUTER_API_KEY"))
+        _add_candidates(os.getenv("LLM_REMOTE_API_KEYS"))
+        _add_candidates(os.getenv("OPENROUTER_API_KEYS"))
+
+        # Load directly from .env file to ensure un-exported keys are captured
+        try:
+            from dotenv import dotenv_values
+            env_file_dict = dotenv_values(".env")
+            _add_candidates(env_file_dict.get("LLM_REMOTE_API_KEY"))
+            _add_candidates(env_file_dict.get("OPENROUTER_API_KEY"))
+            _add_candidates(env_file_dict.get("LLM_REMOTE_API_KEYS"))
+            _add_candidates(env_file_dict.get("OPENROUTER_API_KEYS"))
+            for i in range(1, 10):
+                _add_candidates(env_file_dict.get(f"LLM_REMOTE_API_KEY_{i}"))
+                _add_candidates(env_file_dict.get(f"OPENROUTER_API_KEY_{i}"))
+        except Exception:
+            pass
+
+        # Indexed env vars (e.g. LLM_REMOTE_API_KEY_2, OPENROUTER_API_KEY_2)
+        for i in range(1, 10):
+            _add_candidates(os.getenv(f"LLM_REMOTE_API_KEY_{i}"))
+            _add_candidates(os.getenv(f"OPENROUTER_API_KEY_{i}"))
+            _add_candidates(os.getenv(f"LLM_REMOTE_API_KEY_{i}"))
+            _add_candidates(os.getenv(f"OPENROUTER_API_KEY_{i}"))
+
+        return keys
+
+    @property
+    def api_key(self) -> str:
+        if not self.api_keys:
+            return ""
+        return self.api_keys[self.current_key_index % len(self.api_keys)]
+
+    def rotate_key(self) -> str:
+        if len(self.api_keys) > 1:
+            old_index = self.current_key_index
+            self.current_key_index = (self.current_key_index + 1) % len(self.api_keys)
+            logger.warning(
+                "remote_llm_rate_limit_rotated_key",
+                old_key_index=old_index,
+                new_key_index=self.current_key_index,
+                total_keys=len(self.api_keys),
+                new_key_hint=self.api_key[:12] + "..." if self.api_key else "None",
+            )
+        return self.api_key
 
     def load_model(self) -> None:
         """No-op for RemoteLLM — model is hosted remotely."""
@@ -113,6 +130,89 @@ class RemoteLLM:
             headers["HTTP-Referer"] = "https://bankassist.local"
             headers["X-Title"] = "BankAssist RAG"
         return headers
+
+    def _execute_request_with_retry(
+        self,
+        url: str,
+        json_payload: dict[str, Any],
+        stream: bool = False,
+        timeout: int = 240,
+    ) -> requests.Response:
+        """
+        Executes an HTTP POST with retry + exponential backoff + automatic key rotation on 429 / 402 errors.
+        """
+        for attempt in range(_MAX_RETRIES + 1):
+            keys_tried = 0
+            num_keys = max(len(self.api_keys), 1)
+
+            # Try each key once in the current retry attempt
+            while keys_tried < num_keys:
+                try:
+                    resp = requests.post(
+                        url,
+                        headers=self._build_headers(),
+                        json=json_payload,
+                        stream=stream,
+                        timeout=timeout,
+                    )
+
+                    if resp.status_code not in (429, 402):
+                        return resp
+
+                    # 429 or 402 — Rate limit / Quota exceeded
+                    logger.warning(
+                        "remote_llm_rate_limit_or_quota_error",
+                        status_code=resp.status_code,
+                        attempt=attempt + 1,
+                        key_index=self.current_key_index,
+                        key_hint=self.api_key[:12] + "..." if self.api_key else "None",
+                    )
+
+                    keys_tried += 1
+                    if len(self.api_keys) > 1 and keys_tried < num_keys:
+                        # Rotate to next key immediately and retry
+                        self.rotate_key()
+                        continue
+                    else:
+                        # All keys have been tried for this attempt
+                        if attempt >= _MAX_RETRIES:
+                            logger.error(
+                                "remote_llm_rate_limit_all_keys_exhausted",
+                                retries=_MAX_RETRIES,
+                                status_code=resp.status_code,
+                            )
+                            resp.raise_for_status()
+
+                        retry_after = _parse_retry_after(resp) or min(
+                            _BASE_DELAY_S * (2 ** attempt) + random.uniform(0, 1),
+                            _MAX_DELAY_S,
+                        )
+                        logger.warning(
+                            "remote_llm_rate_limit_retrying_after_backoff",
+                            attempt=attempt + 1,
+                            max_retries=_MAX_RETRIES,
+                            delay_s=round(retry_after, 1),
+                        )
+                        time.sleep(retry_after)
+                        if len(self.api_keys) > 1:
+                            self.rotate_key()
+                        break
+
+                except (requests.ConnectionError, requests.Timeout) as exc:
+                    keys_tried += 1
+                    if attempt >= _MAX_RETRIES:
+                        raise
+                    delay = min(_BASE_DELAY_S * (2 ** attempt) + random.uniform(0, 1), _MAX_DELAY_S)
+                    logger.warning(
+                        "remote_llm_retryable_connection_error",
+                        error=str(exc),
+                        attempt=attempt + 1,
+                        delay_s=round(delay, 1),
+                    )
+                    time.sleep(delay)
+                    break
+
+        raise RuntimeError("Unreachable")
 
     def generate_text(
         self,
@@ -154,11 +254,10 @@ class RemoteLLM:
         )
 
         try:
-            resp = _retry_with_backoff(
-                requests.post,
+            resp = self._execute_request_with_retry(
                 f"{self.base_url}/chat/completions",
-                headers=self._build_headers(),
-                json=payload,
+                json_payload=payload,
+                stream=False,
                 timeout=240,
             )
             resp.raise_for_status()
@@ -209,11 +308,9 @@ class RemoteLLM:
         logger.debug("remote_llm_stream_start", model=self.model)
 
         try:
-            resp = _retry_with_backoff(
-                requests.post,
+            resp = self._execute_request_with_retry(
                 f"{self.base_url}/chat/completions",
-                headers=self._build_headers(),
-                json=payload,
+                json_payload=payload,
                 stream=True,
                 timeout=240,
             )
@@ -243,3 +340,4 @@ class RemoteLLM:
             raise LLMInferenceError(
                 f"Remote LLM stream failed: {exc}"
             ) from exc
+

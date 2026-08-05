@@ -368,6 +368,7 @@ class AnswerGenerator:
 
         # 0. Strip reasoning <think>...</think> blocks from models
         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
+        answer = re.sub(r"(?i)^okay,\s+the user is asking.*?(?=\n\n|\n[A-Z0-9])", "", answer, flags=re.DOTALL).strip()
 
         # 1. Strip leading planning/reasoning commentary lines
         lines = answer.splitlines()
@@ -381,8 +382,13 @@ class AnswerGenerator:
                     or stripped.startswith("We'll select")
                     or stripped.startswith("Let's locate")
                     or stripped.startswith("From Source")
+                    or stripped.startswith("Okay,")
+                    or stripped.startswith("Looking through")
+                    or stripped.startswith("Let me check")
+                    or stripped.startswith("The user is asking")
                     or "up to 10 passages" in stripped.lower()
                     or "verbatim as in the source" in stripped.lower()
+                    or "critical safety rules" in stripped.lower()
                 ):
                     continue
                 else:

@@ -165,35 +165,61 @@ class RagasEvaluator:
         """
         Lightweight fallback evaluator that runs rule-based checks:
           - Faithfulness: Token/word overlap between answer and cited context.
-          - Answer Relevance: Word-level similarity between query and generated response.
-          - Context Recall: Overlap between context and ground truth.
+          - Answer Relevance: Token overlap between question intent and answer.
+          - Context Recall: Proportion of ground truth tokens retrieved in context.
+          - Context Precision: Proportion of context tokens relevant to ground truth.
         """
+        import re
+
+        STOPWORDS = {
+            "a", "an", "the", "and", "or", "but", "if", "because", "as", "what",
+            "which", "this", "that", "these", "those", "then", "just", "so", "than",
+            "such", "both", "through", "about", "against", "between", "into", "through",
+            "during", "before", "after", "above", "below", "to", "from", "up", "down",
+            "in", "out", "on", "off", "over", "under", "again", "further", "then",
+            "once", "here", "there", "when", "where", "why", "how", "all", "any",
+            "both", "each", "few", "more", "most", "other", "some", "such", "no",
+            "nor", "not", "only", "own", "same", "so", "than", "too", "very", "s",
+            "t", "can", "will", "just", "don", "should", "now", "is", "are", "was",
+            "were", "be", "been", "being", "have", "has", "had", "having", "do",
+            "does", "did", "doing", "for", "with", "by", "at"
+        }
+
+        def tokenize(text: str, remove_stopwords: bool = True) -> set[str]:
+            words = set(re.findall(r'\b[a-z0-9₹%/-]+\b', text.lower()))
+            if remove_stopwords:
+                words = {w for w in words if w not in STOPWORDS and len(w) > 1}
+            return words
+
         scores = []
         for r in records:
-            # 1. Faithfulness (context overlap)
-            answer_words = set(r.answer.lower().split())
-            context_text = " ".join(r.contexts).lower()
-            context_words = set(context_text.split())
+            # 1. Faithfulness (answer tokens present in context)
+            ans_tokens = tokenize(r.answer, remove_stopwords=True)
+            ctx_tokens = tokenize(" ".join(r.contexts), remove_stopwords=True)
             
-            overlap_words = answer_words.intersection(context_words)
-            faithfulness_score = len(overlap_words) / max(len(answer_words), 1)
+            if ans_tokens:
+                faithfulness_score = len(ans_tokens & ctx_tokens) / len(ans_tokens)
+            else:
+                faithfulness_score = 0.0
 
-            # 2. Answer relevance
-            query_words = set(r.question.lower().split())
-            query_overlap = answer_words.intersection(query_words)
-            relevance_score = len(query_overlap) / max(len(query_words), 1)
+            # 2. Answer relevance (question intent tokens present in answer)
+            q_tokens = tokenize(r.question, remove_stopwords=True)
+            if q_tokens:
+                relevance_score = min(1.0, len(ans_tokens & q_tokens) / len(q_tokens))
+            else:
+                relevance_score = 0.0
 
-            # 3. Context recall / precision
+            # 3. Context recall & precision vs Ground Truth
             recall_score = 0.0
             precision_score = 0.0
             if r.ground_truth:
-                gt_words = set(r.ground_truth.lower().split())
-                gt_overlap = context_words.intersection(gt_words)
-                recall_score = len(gt_overlap) / max(len(gt_words), 1)
-                
-                # Context precision
-                context_overlap_gt = context_words.intersection(gt_words)
-                precision_score = len(context_overlap_gt) / max(len(context_words), 1)
+                gt_tokens = tokenize(r.ground_truth, remove_stopwords=True)
+                if gt_tokens:
+                    # Context Recall: How much of Ground Truth is present in Context?
+                    recall_score = len(ctx_tokens & gt_tokens) / len(gt_tokens)
+                    
+                    # Context Precision: How much of Context overlaps with Ground Truth?
+                    precision_score = len(ctx_tokens & gt_tokens) / max(len(ctx_tokens), 1)
 
             scores.append({
                 "faithfulness": faithfulness_score,
@@ -204,10 +230,10 @@ class RagasEvaluator:
 
         # Compute averages
         count = len(records)
-        faith = sum(s["faithfulness"] for s in scores) / count
-        relev = sum(s["answer_relevance"] for s in scores) / count
-        recall = sum(s["context_recall"] for s in scores) / count
-        prec = sum(s["context_precision"] for s in scores) / count
+        faith = sum(s["faithfulness"] for s in scores) / count if count else 0.0
+        relev = sum(s["answer_relevance"] for s in scores) / count if count else 0.0
+        recall = sum(s["context_recall"] for s in scores) / count if count else 0.0
+        prec = sum(s["context_precision"] for s in scores) / count if count else 0.0
 
         latency = round(time.perf_counter() - start_time, 2)
 

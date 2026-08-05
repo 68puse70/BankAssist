@@ -171,10 +171,10 @@ retrieval:
 
   # Stage 3: Hybrid retrieval
   hybrid:
-    dense_top_k: 10
-    sparse_top_k: 10
+    dense_top_k: 25
+    sparse_top_k: 25
     rrf_k: 60                          # RRF constant
-    final_top_k: 6
+    final_top_k: 20
     bm25_enabled: true
 
   # Stage 4: Metadata filtering
@@ -183,7 +183,7 @@ retrieval:
 
   # Stage 5: Reranker
   reranker:
-    top_k: 3                           # Keep top-k after reranking
+    top_k: 6                           # Keep top-k after reranking
 
   # Stage 6: Contextual compression
   compression:
@@ -198,15 +198,15 @@ retrieval:
 # Answer Generation
 # -----------------------------------------------------------------------------
 generation:
-  # Evidence extraction
+  # Evidence extraction (disabled to halve latency & pass full context directly)
   evidence_extraction:
-    enabled: true
+    enabled: false
     max_evidence_passages: 10
-  max_context_chunks: 2
+  max_context_chunks: 6
 
   # Confidence scoring
   confidence:
-    min_threshold: 0.30                # Refuse if overall confidence < this (lowered for testing)
+    min_threshold: 0.20                # Refuse if overall confidence < this (lowered to reduce false refusals)
     retrieval_weight: 0.35
     generation_weight: 0.30
     citation_weight: 0.35

@@ -193,17 +193,22 @@ class QueryRewriter:
         if not self.settings.retrieval_query_rewrite:
             return [query]
 
-        # Fast-path: skip LLM call for simple, single-intent queries
-        compound_indicators = [
-            " and also ", " as well as ", " additionally ", " moreover ",
-        ]
+        # Fast CPU rule-based splitting for compound questions
         query_lower = query.lower()
-        is_compound = any(ind in query_lower for ind in compound_indicators)
-        is_compound = is_compound or query.count("?") > 1
+        if "?" in query and query.count("?") > 1:
+            sub = [q.strip() + "?" for q in query.split("?") if len(q.strip()) > 5]
+            if len(sub) > 1:
+                logger.info("cpu_query_decomposed_by_question_mark", count=len(sub))
+                return sub
 
-        if not is_compound:
-            logger.debug("query_decomposition_skipped_simple_query")
-            return [query]
+        if any(w in query_lower for w in [" and also ", " as well as ", " and what is ", " and how to ", " as well as "]):
+            parts = re.split(r'\s+(?:and also|as well as|and what is|and how to)\s+', query, flags=re.IGNORECASE)
+            sub = [p.strip() for p in parts if len(p.strip()) > 5]
+            if len(sub) > 1:
+                logger.info("cpu_query_decomposed_by_connector", count=len(sub))
+                return sub
+
+        return [query]
 
         try:
             llm = self._get_llm()

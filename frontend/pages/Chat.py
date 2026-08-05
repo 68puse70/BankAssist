@@ -250,23 +250,40 @@ if "segment_id_counter" not in st.session_state:
     st.session_state.segment_id_counter = [0]
 
 # --- Input Mode ---
-input_type = st.radio(
-    "Choose Input Method",
-    ["Text Input", "Voice File Upload", "Live Microphone"],
-    horizontal=True,
-)
+if "input_mode" not in st.session_state:
+    st.session_state.input_mode = "Text Input"
 
 query_submitted = False
 user_input_text = ""
 voice_audio_file = None
 src_lang = st.session_state.language
 
-# ============ TEXT INPUT ============
-if input_type == "Text Input":
+# ============ TEXT INPUT (always visible) ============
+col_input, col_plus = st.columns([12, 1])
+with col_input:
     user_input_text = st.text_input(
         f"Type your question in {SUPPORTED_LANGUAGES.get(src_lang, src_lang)} (or English)",
         placeholder="e.g. What is the housing loan limit?",
+        label_visibility="collapsed",
     )
+with col_plus:
+    with st.popover("➕", use_container_width=True):
+        st.markdown("**Choose Input Method**")
+        if st.button("🎤 Voice File Upload", use_container_width=True, key="mode_voice"):
+            st.session_state.input_mode = "Voice File Upload"
+            st.rerun()
+        if st.button("🎙️ Live Microphone", use_container_width=True, key="mode_mic"):
+            st.session_state.input_mode = "Live Microphone"
+            st.rerun()
+        if st.session_state.input_mode != "Text Input":
+            if st.button("⌨️ Text Input", use_container_width=True, key="mode_text"):
+                st.session_state.input_mode = "Text Input"
+                st.rerun()
+
+input_type = st.session_state.input_mode
+
+# Submit for text input
+if input_type == "Text Input":
     if st.button("Submit Question", use_container_width=True, type="primary"):
         if user_input_text.strip():
             query_submitted = True
