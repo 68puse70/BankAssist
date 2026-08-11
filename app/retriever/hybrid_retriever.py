@@ -52,19 +52,19 @@ class HybridRetriever:
     """
     Stage 3: Dense + Sparse hybrid retrieval with Reciprocal Rank Fusion.
 
-    Thread-safe. BM25 index is built lazily and cached until invalidated.
+    Thread-safe. BM25 index is built lazily and cached globally across all instances until invalidated.
     """
+
+    # Class-level shared BM25 state (cached across all HybridRetriever instances)
+    _shared_bm25_index: Any = None
+    _shared_bm25_corpus: list[EnrichedChunk] = []
+    _shared_bm25_tokenized: list[list[str]] = []
+    _shared_bm25_lock = threading.Lock()
 
     def __init__(self) -> None:
         self.settings = get_settings()
         self.embedder = BGEEmbedder()
         self.store = ChromaStore()
-
-        # BM25 state — built lazily
-        self._bm25_index: Any = None       # rank_bm25.BM25Okapi instance
-        self._bm25_corpus: list[EnrichedChunk] = []   # parallel to BM25 index
-        self._bm25_tokenized: list[list[str]] = []
-        self._bm25_lock = threading.Lock()
 
     # -----------------------------------------------------------------------
     # Public interface
@@ -124,16 +124,17 @@ class HybridRetriever:
             logger.error("hybrid_retrieval_failed", error=str(exc))
             raise RetrievalError(f"Hybrid retrieval failed: {exc}") from exc
 
-    def invalidate_bm25_index(self) -> None:
+    @classmethod
+    def invalidate_bm25_index(cls) -> None:
         """
-        Invalidate the BM25 index cache.
+        Invalidate the BM25 index cache across all instances.
         Must be called after new chunks are upserted to ChromaDB so that
         the next retrieval call rebuilds with the updated corpus.
         """
-        with self._bm25_lock:
-            self._bm25_index = None
-            self._bm25_corpus = []
-            self._bm25_tokenized = []
+        with cls._shared_bm25_lock:
+            cls._shared_bm25_index = None
+            cls._shared_bm25_corpus = []
+            cls._shared_bm25_tokenized = []
         logger.info("bm25_index_invalidated")
 
     # -----------------------------------------------------------------------
@@ -161,14 +162,14 @@ class HybridRetriever:
     def _get_bm25_index(self) -> tuple[Any, list[EnrichedChunk]]:
         """
         Return the BM25 index and parallel corpus, building if necessary.
-        Thread-safe via double-checked locking.
+        Thread-safe via double-checked locking across all instances.
         """
-        if self._bm25_index is not None:
-            return self._bm25_index, self._bm25_corpus
+        if HybridRetriever._shared_bm25_index is not None:
+            return HybridRetriever._shared_bm25_index, HybridRetriever._shared_bm25_corpus
 
-        with self._bm25_lock:
-            if self._bm25_index is not None:
-                return self._bm25_index, self._bm25_corpus
+        with HybridRetriever._shared_bm25_lock:
+            if HybridRetriever._shared_bm25_index is not None:
+                return HybridRetriever._shared_bm25_index, HybridRetriever._shared_bm25_corpus
 
             try:
                 from rank_bm25 import BM25Okapi  # noqa: PLC0415
@@ -198,11 +199,11 @@ class HybridRetriever:
 
                 if not docs:
                     logger.warning("bm25_index_empty_corpus")
-                    self._bm25_corpus = []
-                    self._bm25_tokenized = []
+                    HybridRetriever._shared_bm25_corpus = []
+                    HybridRetriever._shared_bm25_tokenized = []
                     # Return dummy index to avoid rebuild loop
-                    self._bm25_index = BM25Okapi([[""]])
-                    return self._bm25_index, self._bm25_corpus
+                    HybridRetriever._shared_bm25_index = BM25Okapi([[""]])
+                    return HybridRetriever._shared_bm25_index, HybridRetriever._shared_bm25_corpus
 
                 # Rebuild corpus chunks
                 corpus_chunks = []
@@ -213,15 +214,15 @@ class HybridRetriever:
                         corpus_chunks.append(chunk)
                         tokenized_corpus.append(self._tokenize(doc))
 
-                self._bm25_corpus = corpus_chunks
-                self._bm25_tokenized = tokenized_corpus
-                self._bm25_index = BM25Okapi(tokenized_corpus)
+                HybridRetriever._shared_bm25_corpus = corpus_chunks
+                HybridRetriever._shared_bm25_tokenized = tokenized_corpus
+                HybridRetriever._shared_bm25_index = BM25Okapi(tokenized_corpus)
 
                 logger.info(
                     "bm25_index_built",
                     corpus_size=len(corpus_chunks),
                 )
-                return self._bm25_index, self._bm25_corpus
+                return HybridRetriever._shared_bm25_index, HybridRetriever._shared_bm25_corpus
 
             except ImportError:
                 raise BM25IndexError(

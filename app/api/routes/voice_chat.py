@@ -7,13 +7,15 @@ Supports: audio streaming, barge-in, speaker change, session management.
 
 import base64
 import json
+import re
 import uuid
 import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, File, UploadFile
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from app.conversation.session_manager import SessionManager
 from app.conversation.state import ConversationState
@@ -235,3 +237,114 @@ async def list_languages():
             {"code": "en", "name": "English", "native": "English"},
         ]
     }
+
+
+class TranslateRequest(BaseModel):
+    text: str
+    src_lang: str = "hi"
+    tgt_lang: str = "en"
+
+
+class TTSRequest(BaseModel):
+    text: str
+    language: str = "hi"
+    speaker: str = "Rohit"
+
+
+@router.post("/voice/transcribe")
+async def transcribe_audio(
+    file: UploadFile = File(None),
+    language: str = "hi",
+):
+    """Transcribe audio file/bytes via server-side SpeechToText model."""
+    try:
+        from indic_assistant.speech.stt import SpeechToText  # noqa: PLC0415
+        import soundfile as sf  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+        import scipy.signal as signal  # noqa: PLC0415
+
+        if not file:
+            return JSONResponse(status_code=400, content={"error": "No audio file provided."})
+
+        contents = await file.read()
+        audio_data, samplerate = sf.read(io.BytesIO(contents))
+        if len(audio_data.shape) > 1:
+            audio_data = np.mean(audio_data, axis=1)
+        if samplerate != 16000:
+            num_samples = int(len(audio_data) * 16000 / samplerate)
+            audio_data = signal.resample(audio_data, num_samples)
+        audio_data = audio_data.astype(np.float32)
+
+        stt = SpeechToText()
+        text = stt.transcribe(audio_data, language)
+        return {"text": text, "language": language}
+    except Exception as exc:
+        logger.error(f"Transcribe endpoint error: {exc}")
+        return JSONResponse(status_code=500, content={"error": str(exc)})
+
+
+@router.post("/voice/translate")
+async def translate_text(req: TranslateRequest):
+    """Translate text via server-side Translator model."""
+    try:
+        from indic_assistant.translation.translator import Translator  # noqa: PLC0415
+        translator = Translator()
+        if req.tgt_lang == "en":
+            translated = translator.translate_to_english(req.text, req.src_lang)
+        else:
+            translated = translator.translate_from_english(req.text, req.tgt_lang)
+        return {"translated_text": translated, "src_lang": req.src_lang, "tgt_lang": req.tgt_lang}
+    except Exception as exc:
+        logger.error(f"Translate endpoint error: {exc}")
+        return JSONResponse(status_code=500, content={"error": str(exc)})
+
+
+SPEAKER_DESCRIPTIONS = {
+    "Rohit": "Rohit speaks Hindi at a normal pace in a moderate-pitched, monotone voice who speaks Hindi at a normal pace with a clear Indian accent. The recording is very high quality with no background noise.",
+    "Madhur": "Madhur is a male speaker with a low-pitched, calm voice who speaks Hindi at a normal pace with a clear Indian accent. The recording is very high quality with no background noise.",
+    "Aditi": "Aditi speaks Hindi at a normal pace in a calm, moderate-pitched voice with a clear Indian accent. The recording is very high quality with no background noise.",
+    "Karan": "Karan speaks Hindi with a clear Indian accent in an engaging, high-pitched voice at a slightly faster pace than normal. The recording is very high quality with no background noise.",
+    "Sushma": "Sushma speaks Hindi with a clear Indian accent in a soft, warm voice at a slightly faster pace than normal. The recording is very high quality with no background noise.",
+}
+
+
+@router.post("/voice/tts")
+async def generate_tts(req: TTSRequest):
+    """Generate TTS audio waveform bytes via server-side TTS engine."""
+    try:
+        from indic_assistant.tts.factory import get_tts_engine  # noqa: PLC0415
+        import scipy.io.wavfile as wavfile  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+        import io  # noqa: PLC0415
+
+        tts = get_tts_engine()
+        speaker_desc = SPEAKER_DESCRIPTIONS.get(req.speaker, SPEAKER_DESCRIPTIONS["Rohit"])
+
+        from indic_assistant.speech.speech_formatter import format_for_tts  # noqa: PLC0415
+
+        # Format text for TTS (expand English abbreviations, symbols, numbers, and Devanagari rules)
+        text_clean = format_for_tts(req.text, language=req.language)
+
+        audio_chunks = []
+        def collect_callback(chunk):
+            audio_chunks.append(chunk)
+
+        tts.generate_streaming(text_clean, speaker_desc, collect_callback)
+
+        audio_b64 = ""
+        if audio_chunks:
+            full_audio = np.concatenate(audio_chunks)
+            if np.issubdtype(full_audio.dtype, np.floating):
+                max_val = np.max(np.abs(full_audio))
+                if max_val > 0:
+                    full_audio = (full_audio / max_val) * 32767
+            buf = io.BytesIO()
+            wavfile.write(buf, tts.sampling_rate, full_audio.astype(np.int16))
+            audio_bytes = buf.getvalue()
+            audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
+
+        return {"audio_b64": audio_b64, "language": req.language, "speaker": req.speaker}
+    except Exception as exc:
+        logger.error(f"TTS endpoint error: {exc}")
+        return JSONResponse(status_code=500, content={"error": str(exc)})

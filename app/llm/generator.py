@@ -40,8 +40,12 @@ from app.prompts.evidence_extraction_prompt import (
     EVIDENCE_EXTRACTION_SYSTEM,
     build_answer_generation_prompt,
     build_evidence_extraction_prompt,
+    get_answer_generation_system,
+    get_evidence_extraction_system,
     get_insufficient_evidence_response,
 )
+from app.cache.multi_tier_cache import CachedResponse, get_multi_tier_cache
+from app.embeddings.bge_embedder import BGEEmbedder
 from app.retriever.pipeline import RetrievalResult
 from app.utils.exceptions import LLMInferenceError
 from app.utils.logger import get_logger
@@ -114,6 +118,38 @@ class AnswerGenerator:
         start = time.perf_counter()
         history = history or []
 
+        # ------------------------------------------------------------------
+        # Multi-Tier Cache Check (Tier 0 Exact & Tier 1 Semantic)
+        # ------------------------------------------------------------------
+        cache = get_multi_tier_cache()
+        exact_hit = cache.get_exact(query)
+        if exact_hit:
+            logger.info("generator_cache_hit_exact", query=query[:60])
+            citations = [Citation(**c) if isinstance(c, dict) else c for c in exact_hit.sources]
+            return GenerationResult(
+                answer=exact_hit.answer,
+                evidence=exact_hit.answer,
+                citations=citations,
+                latency_ms=round((time.perf_counter() - start) * 1000, 1),
+            )
+
+        query_emb = None
+        try:
+            embedder = BGEEmbedder()
+            query_emb = embedder.embed_query(query)
+            semantic_hit = cache.get_semantic(query_emb, query)
+            if semantic_hit:
+                logger.info("generator_cache_hit_semantic", query=query[:60], score=semantic_hit.similarity_score)
+                citations = [Citation(**c) if isinstance(c, dict) else c for c in semantic_hit.sources]
+                return GenerationResult(
+                    answer=semantic_hit.answer,
+                    evidence=semantic_hit.answer,
+                    citations=citations,
+                    latency_ms=round((time.perf_counter() - start) * 1000, 1),
+                )
+        except Exception as exc:
+            logger.warning("cache_embedding_lookup_failed", error=str(exc))
+
         if retrieval_result.is_empty:
             return GenerationResult(
                 answer=get_insufficient_evidence_response(),
@@ -160,6 +196,30 @@ class AnswerGenerator:
             answer = self._clean_and_normalize_answer(answer)
 
         total_ms = round((time.perf_counter() - start) * 1000, 1)
+
+        # Cache generated response for future Tier 0 and Tier 1 lookups (only if clean and complete)
+        try:
+            is_complete = answer and len(answer) > 30 and re.search(r'[.!?\*\]]\s*$', answer)
+            if is_complete:
+                citation_dicts = []
+                for c in citations:
+                    if hasattr(c, "__dict__"):
+                        citation_dicts.append(c.__dict__)
+                    elif isinstance(c, dict):
+                        citation_dicts.append(c)
+
+                cached_item = CachedResponse(
+                    answer=answer,
+                    original_query=query,
+                    language="en",
+                    sources=citation_dicts,
+                    confidence=1.0,
+                )
+                cache.put_exact(query, cached_item)
+                if query_emb is not None:
+                    cache.put_semantic(query, query_emb, cached_item)
+        except Exception as exc:
+            logger.warning("failed_to_cache_generation_result", error=str(exc))
 
         logger.info(
             "answer_generated",
@@ -226,12 +286,13 @@ class AnswerGenerator:
 
         # Stage B: Streaming answer generation
         if self._is_remote:
+            family = getattr(self._llm, "active_model_family", "generic")
             user_content = (
-                f"=== Extracted Evidence ===\n\n{evidence}\n\n"
-                f"=== Question ===\n\n{query}"
+                f"=== Official Policy Reference Documents ===\n\n{evidence}\n\n"
+                f"=== User Question ===\n\n{query}"
             )
             stream_prompt = user_content
-            stream_system = ANSWER_GENERATION_SYSTEM
+            stream_system = get_answer_generation_system(family)
         else:
             stream_prompt = build_answer_generation_prompt(evidence, query, history)
             stream_system = None
@@ -273,6 +334,8 @@ class AnswerGenerator:
         """Run Stage A: evidence extraction."""
         try:
             if self._is_remote:
+                family = getattr(self._llm, "active_model_family", "generic")
+                sys_prompt = get_evidence_extraction_system(family)
                 user_content = (
                     f"=== Context Chunks ===\n\n{context}\n\n"
                     f"=== Question ===\n\n{query}\n\n"
@@ -280,7 +343,7 @@ class AnswerGenerator:
                 )
                 evidence = self._llm.generate_text(
                     prompt=user_content,
-                    system_prompt=EVIDENCE_EXTRACTION_SYSTEM,
+                    system_prompt=sys_prompt,
                     max_new_tokens=self.settings.llm_max_new_tokens,
                     temperature=0.05,
                     do_sample=False,
@@ -337,13 +400,15 @@ class AnswerGenerator:
         """Run Stage B: answer generation from extracted evidence."""
         try:
             if self._is_remote:
+                family = getattr(self._llm, "active_model_family", "generic")
+                sys_prompt = get_answer_generation_system(family)
                 user_content = (
-                    f"=== Extracted Evidence ===\n\n{evidence}\n\n"
-                    f"=== Question ===\n\n{query}"
+                    f"=== Official Policy Reference Documents ===\n\n{evidence}\n\n"
+                    f"=== User Question ===\n\n{query}"
                 )
                 answer = self._llm.generate_text(
                     prompt=user_content,
-                    system_prompt=ANSWER_GENERATION_SYSTEM,
+                    system_prompt=sys_prompt,
                     max_new_tokens=self.settings.llm_max_new_tokens,
                     temperature=self.settings.llm_temperature,
                     do_sample=self.settings.llm_do_sample,
@@ -362,55 +427,114 @@ class AnswerGenerator:
             raise LLMInferenceError(f"Answer generation failed: {exc}") from exc
 
     def _clean_and_normalize_answer(self, answer: str) -> str:
-        """Normalize answer text, strip <think> tags, and fix citations."""
+        """Normalize answer text, strip <think> tags, scratchpad planning, and fix citations."""
         if not answer:
             return ""
 
-        # 0. Strip reasoning <think>...</think> blocks from models
+        # 0. Strip reasoning <think>...</think> blocks from thinking models
         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
         answer = re.sub(r"(?i)^okay,\s+the user is asking.*?(?=\n\n|\n[A-Z0-9])", "", answer, flags=re.DOTALL).strip()
 
-        # 1. Strip leading planning/reasoning commentary lines
-        lines = answer.splitlines()
-        filtered_lines = []
-        skip_reasoning = True
-        for line in lines:
-            stripped = line.strip()
-            if skip_reasoning:
-                if (
-                    stripped.startswith("We need")
-                    or stripped.startswith("We'll select")
-                    or stripped.startswith("Let's locate")
-                    or stripped.startswith("From Source")
-                    or stripped.startswith("Okay,")
-                    or stripped.startswith("Looking through")
-                    or stripped.startswith("Let me check")
-                    or stripped.startswith("The user is asking")
-                    or "up to 10 passages" in stripped.lower()
-                    or "verbatim as in the source" in stripped.lower()
-                    or "critical safety rules" in stripped.lower()
-                ):
+        # 1. Check for explicit final answer transition markers
+        # e.g., "Let's craft answer:", "Direct answer:", "Final Answer:", "Here is the response:", "=== Answer ==="
+        answer_marker_pattern = re.compile(
+            r"(?i)(?:let's craft (?:the )?answer|direct answer|final answer|here is the (?:final )?answer|=== answer ===):\s*",
+            re.DOTALL
+        )
+        marker_match = list(answer_marker_pattern.finditer(answer))
+        marker_found = False
+        if marker_match:
+            # Extract everything after the last answer marker
+            last_match = marker_match[-1]
+            extracted = answer[last_match.end():].strip()
+            if len(extracted) > 10:
+                answer = extracted
+                marker_found = True
+
+        # 2. Filter out reasoning lines across the answer text
+        # If an explicit transition marker was found, the remaining text is the clean final answer,
+        # so we skip line-by-line reasoning deletion to prevent corrupting legitimate answer text.
+        if not marker_found:
+            _REASONING_PATTERNS = [
+                r"(?i)^safety grounding confidence",
+                r"(?i)^(?:english|hindi|tamil|telugu|kannada|malayalam|marathi|gujarati|bengali|punjabi)\s+response:?",
+                r"(?i)^response in (?:hindi|tamil|telugu|kannada|malayalam|marathi|gujarati|bengali|punjabi|english)",
+                r"(?i)^we have multiple sources",
+                r"(?i)^we need to",
+                r"(?i)^we must cite",
+                r"(?i)^we'll select",
+                r"(?i)^let's extract",
+                r"(?i)^let's locate",
+                r"(?i)^let's craft",
+                r"(?i)^from source \d+\s*(?:\([^)]*\))?:?\s*(?:q\d+|repeats|defines|details|includes)",
+                r"(?i)^source \d+\s*(?:\([^)]*\))?:?\s*(?:q\d+|repeats|defines|details|includes)",
+                r"(?i)^q\d+ modes",
+                r"(?i)^thus answer:",
+                r"(?i)^direct answer:",
+                r"(?i)^okay,",
+                r"(?i)^looking through",
+                r"(?i)^let me check",
+                r"(?i)^the user is asking",
+                r"(?i)^up to \d+ passages",
+                r"(?i)^verbatim as in the source",
+                r"(?i)^critical safety rules",
+            ]
+
+            filtered_lines = []
+            for line in answer.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    filtered_lines.append(line)
                     continue
-                else:
-                    skip_reasoning = False
-            filtered_lines.append(line)
+                if any(re.search(pat, stripped) for pat in _REASONING_PATTERNS):
+                    continue
+                filtered_lines.append(line)
 
-        answer = "\n".join(filtered_lines).strip()
+            answer = "\n".join(filtered_lines).strip()
 
-        # 2. Normalize Asian full-width brackets 【Source X】 to standard [Source X]
+        # 2b. Strip duplicated text blocks if the model outputs repeated identical paragraphs
+        paragraphs = [p.strip() for p in answer.split("\n\n") if p.strip()]
+        unique_paragraphs = []
+        for p in paragraphs:
+            # Strip residual "From Source N (...):" raw context prefixes from paragraph start
+            p_clean = re.sub(r'^(?:From\s+)?Source\s+\d+\s*(?:\([^)]*\))?:?\s*', '', p, flags=re.IGNORECASE).strip()
+            if p_clean and p_clean not in unique_paragraphs:
+                unique_paragraphs.append(p_clean)
+        answer = "\n\n".join(unique_paragraphs).strip()
+
+        # 3. Normalize Asian full-width brackets 【Source X】 to standard [Source X]
         answer = re.sub(r'【\s*Source\s*(\d+)\s*】', r'[Source \1]', answer, flags=re.IGNORECASE)
+
+        # 3b. Fix year typos in text (e.g. 12020 -> 2020)
+        answer = re.sub(r'\b12020\b', '2020', answer)
+
+        # 3c. Fix missing spaces before citations: "IFSC[स्रोत1]" -> "IFSC [स्रोत 1]"
+        answer = re.sub(r'(\S)(\[(?:Source|स्रोत)\s*[\d,\s]+\])', r'\1 \2', answer, flags=re.IGNORECASE)
+        answer = re.sub(r'\[स्रोत\s*(\d+)\]', r'[स्रोत \1]', answer)
+
+        # 3d. Ensure numbered list items (1., 2., 3.) start on a new line for clean layout
+        answer = re.sub(r'(\S)\s+([1-9]\.\s+[A-Z\u0900-\u097F])', r'\1\n\n\2', answer)
         
-        # 3. Merge orphan citation lines onto the preceding text line
+        # 4. Merge orphan citation lines onto the preceding text line
         answer = re.sub(r'(?<=\S)\n+(\s*\[Source\s+[\d,\s]+\])', r' \1', answer, flags=re.IGNORECASE)
         
-        # 4. Group consecutive citations: [Source 1][Source 2] -> [Source 1, Source 2]
+        # 5. Group consecutive citations: [Source 1][Source 2] -> [Source 1, Source 2]
         def _group_citations(match):
             sources = re.findall(r'\d+', match.group(0))
             unique_sorted = sorted(list(dict.fromkeys(map(int, sources))))
             return f"[Source {', '.join(map(str, unique_sorted))}]"
 
         answer = re.sub(r'(?:\[Source\s+[\d,\s]+\]\s*){2,}', _group_citations, answer, flags=re.IGNORECASE)
-        return answer.strip()
+        
+        # 6. Truncation Repair: If output was truncated mid-sentence by API token caps, trim back to the last complete sentence
+        if answer and not re.search(r'[.!?\n\*\]]\s*$', answer):
+            last_punct = max(answer.rfind('.'), answer.rfind('!'), answer.rfind('?'), answer.rfind('\n'))
+            if last_punct > 60:
+                answer = answer[:last_punct + 1].strip()
+
+        # 7. Clean trailing orphan list numbers or incomplete trailing bullet markers at the end
+        answer = re.sub(r'(?:\n|\s)+(?:\d+[\.\)]?|-|\*)\s*$', '', answer).strip()
+        return answer
 
     def _extract_citations(
         self,

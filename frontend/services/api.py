@@ -167,17 +167,49 @@ class BankAssistAPI:
         except requests.RequestException as e:
             return {"error": f"Close session failed: {e}"}
 
-    def get_session_history(self, user_id: str, limit: int = 50) -> dict:
+    def transcribe_audio(self, audio_bytes: bytes, language: str = "hi") -> dict:
+        """Upload audio file bytes to FastAPI backend for STT transcription."""
         try:
-            r = self.session.get(
-                self._url(f"/api/v1/sessions/{user_id}"),
-                params={"limit": limit},
-                timeout=30,
+            files = {"file": ("speech.wav", audio_bytes, "audio/wav")}
+            params = {"language": language}
+            r = self.session.post(
+                self._url("/api/v1/voice/transcribe"),
+                files=files,
+                params=params,
+                timeout=120,
             )
             r.raise_for_status()
             return r.json()
         except requests.RequestException as e:
-            return {"error": f"Get session history failed: {e}"}
+            return {"error": f"Transcribe failed: {e}", "text": ""}
+
+    def translate_text(self, text: str, src_lang: str = "hi", tgt_lang: str = "en") -> dict:
+        """Send text to FastAPI backend for translation."""
+        payload = {"text": text, "src_lang": src_lang, "tgt_lang": tgt_lang}
+        try:
+            r = self.session.post(
+                self._url("/api/v1/voice/translate"),
+                json=payload,
+                timeout=60,
+            )
+            r.raise_for_status()
+            return r.json()
+        except requests.RequestException as e:
+            return {"error": f"Translate failed: {e}", "translated_text": text}
+
+    def synthesize_tts(self, text: str, language: str = "hi", speaker: str = "Rohit") -> dict:
+        """Request synthesized TTS audio from FastAPI backend."""
+        payload = {"text": text, "language": language, "speaker": speaker}
+        try:
+            r = self.session.post(
+                self._url("/api/v1/voice/tts"),
+                json=payload,
+                timeout=None,
+            )
+            r.raise_for_status()
+            return r.json()
+        except requests.RequestException as e:
+            return {"error": f"TTS synthesis failed: {e}", "audio_b64": ""}
 
 
 def get_api() -> BankAssistAPI:

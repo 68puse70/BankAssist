@@ -122,6 +122,10 @@ class Settings(BaseSettings):
         default_factory=lambda: _PROJECT_ROOT
         / _yaml("paths.embedding_cache_db", "data/embedding_cache.db")
     )
+    pipeline_cache_db: Path = Field(
+        default_factory=lambda: _PROJECT_ROOT
+        / _yaml("cache.db_path", "data/pipeline_cache.db")
+    )
     checkpoint_file: Path = Field(
         default_factory=lambda: _PROJECT_ROOT
         / _yaml("paths.checkpoint_file", "data/ingestion_checkpoint.json")
@@ -198,7 +202,7 @@ class Settings(BaseSettings):
     llm_device: str = Field(default=_yaml("models.llm.device", "auto"))
     llm_max_length: int = Field(default=_yaml("models.llm.max_length", 2048))
     llm_max_new_tokens: int = Field(
-        default=_yaml("models.llm.max_new_tokens", 1024)
+        default=_yaml("models.llm.max_new_tokens", 2560)
     )
     llm_temperature: float = Field(
         default=_yaml("models.llm.temperature", 0.1)
@@ -224,6 +228,16 @@ class Settings(BaseSettings):
     )
     llm_remote_model: str = Field(
         default=_yaml("models.llm.remote.model", "")
+    )
+    llm_remote_fallback_models: list[str] = Field(
+        default_factory=lambda: _yaml(
+            "models.llm.remote.fallback_models",
+            [
+                "google/gemma-2-9b-it:free",
+                "google/gemma-4-26b-a4b-it:free",
+                "meta-llama/llama-3.3-70b-instruct:free",
+            ],
+        )
     )
     llm_remote_api_key: str = Field(
         default=_yaml("models.llm.remote.api_key", ""),
@@ -403,6 +417,28 @@ class Settings(BaseSettings):
     )
     retrieval_compression_similarity: float = Field(
         default=_yaml("retrieval.compression.similarity_threshold", 0.92)
+    )
+
+    # -----------------------------------------------------------------------
+    # Multi-Tier Pipeline Cache
+    # -----------------------------------------------------------------------
+    cache_enabled: bool = Field(
+        default=_yaml("cache.enabled", True)
+    )
+    cache_exact_match_enabled: bool = Field(
+        default=_yaml("cache.exact_match_enabled", True)
+    )
+    cache_semantic_enabled: bool = Field(
+        default=_yaml("cache.semantic_cache_enabled", True)
+    )
+    cache_semantic_similarity_threshold: float = Field(
+        default=_yaml("cache.semantic_similarity_threshold", 0.95)
+    )
+    cache_translation_enabled: bool = Field(
+        default=_yaml("cache.translation_cache_enabled", True)
+    )
+    cache_tts_enabled: bool = Field(
+        default=_yaml("cache.tts_cache_enabled", True)
     )
 
     # -----------------------------------------------------------------------

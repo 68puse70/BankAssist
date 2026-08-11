@@ -213,16 +213,19 @@ async def stream_generator(
             # If done, record citations & confidence
             elif data["type"] == "done":
                 citations_sent = True
-                # Run post-generation evaluation and memory update on completed answer
-                state["answer"] = "".join(full_answer_list)
-                state["citations"] = generator._extract_citations(state["answer"], state["retrieval_result"])
+                # Run post-generation cleaning, evaluation, and memory update on completed answer
+                raw_ans = "".join(full_answer_list)
+                clean_ans = generator._clean_and_normalize_answer(raw_ans)
+                state["answer"] = clean_ans
+                state["citations"] = generator._extract_citations(clean_ans, state["retrieval_result"])
                 
                 # Execute remaining nodes in graph (validation, memory)
                 state.update(session_manager.graph.graph_nodes_post_generation(state, sess.memory_manager))
                 
-                # Format final done event with actual validated output
+                # Format final done event with actual validated and cleaned output
                 done_payload = {
                     "type": "done",
+                    "answer": state.get("final_answer", clean_ans),
                     "citations": [
                         {
                             "source_number": c.source_number,
@@ -292,3 +295,12 @@ def _graph_post_generation(self, state: ConversationState, memory_manager: Memor
 from app.conversation.graph import ConversationGraph  # noqa: E402
 ConversationGraph.graph_nodes_pre_generation = _graph_pre_generation
 ConversationGraph.graph_nodes_post_generation = _graph_post_generation
+
+
+@router.post("/cache/clear")
+@router.delete("/cache/clear")
+async def clear_pipeline_cache() -> dict[str, str]:
+    """Clear all in-memory and SQLite pipeline cache entries."""
+    from app.cache.multi_tier_cache import get_multi_tier_cache  # noqa: PLC0415
+    get_multi_tier_cache().clear_all()
+    return {"status": "success", "message": "Pipeline cache cleared successfully"}

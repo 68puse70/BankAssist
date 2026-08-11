@@ -50,8 +50,9 @@ class SpeechToText:
 
         try:
             config = WhisperConfig.from_pretrained(str(model_source), token=self.hf_token)
-            for key, value in INDIC_WHISPER_LARGE_DIMS.items():
-                setattr(config, key, value)
+            if "indic_whisper" in self.model_name.lower():
+                for key, value in INDIC_WHISPER_LARGE_DIMS.items():
+                    setattr(config, key, value)
 
             self.model = WhisperForConditionalGeneration.from_pretrained(
                 str(model_source),
@@ -60,35 +61,38 @@ class SpeechToText:
                 token=self.hf_token
             ).to(self.device)
 
-            self._patch_whisper_generation_config(self.model)
+            self.processor = WhisperProcessor.from_pretrained(
+                str(model_source),
+                token=self.hf_token
+            )
 
-            self.processor = WhisperProcessor.from_pretrained(str(model_source), token=self.hf_token)
+            self._patch_whisper_generation_config(self.model)
 
             self.pipe = pipeline(
                 "automatic-speech-recognition",
                 model=self.model,
                 tokenizer=self.processor.tokenizer,
                 feature_extractor=self.processor.feature_extractor,
-                device=0 if self.device.startswith("cuda") else -1,
-                torch_dtype=self.torch_dtype
+                torch_dtype=self.torch_dtype,
+                device=self.device,
             )
+
             logger.info("SpeechToText pipeline initialized successfully.")
         except Exception as e:
-            self.model = None
-            self.pipe = None
-            self.processor = None
-            logger.error(f"Error loading STT pipeline: {e}")
+            logger.error(f"Error loading SpeechToText model: {e}")
             raise
 
     def unload_model(self) -> None:
-        """Move STT model off GPU and free VRAM before TTS loads."""
+        """Unload Whisper model from GPU memory to free VRAM (used in Local LLM mode)."""
+        from app.config.settings import get_settings  # noqa: PLC0415
+        if get_settings().llm_mode != "local":
+            logger.info("Remote LLM active — skipping STT model unload to maintain fast ASR response times.")
+            return
+
         if self.model is None:
             return
+
         logger.info("Unloading STT model from GPU...")
-        try:
-            self.model = self.model.to("cpu")
-        except Exception:
-            pass
         del self.pipe
         del self.model
         del self.processor
@@ -102,7 +106,8 @@ class SpeechToText:
 
     def _find_local_model(self) -> Path | None:
         """Looks for model in Hugging Face local cache."""
-        local_cache = Path.home() / ".cache" / "huggingface" / "hub" / "models--parthiv11--indic_whisper_nodcil"
+        repo_folder = "models--" + self.model_name.replace("/", "--")
+        local_cache = Path.home() / ".cache" / "huggingface" / "hub" / repo_folder
         if not local_cache.exists():
             return None
         
@@ -111,25 +116,32 @@ class SpeechToText:
             try:
                 ref_hash = main_ref.read_text(encoding="utf-8").strip()
                 snapshot = local_cache / "snapshots" / ref_hash
-                if snapshot.is_dir() and (snapshot / "pytorch_model.bin").exists():
+                if snapshot.is_dir() and (snapshot / "pytorch_model.bin").exists() or (snapshot / "model.safetensors").exists():
                     return snapshot
             except Exception:
                 pass
                 
         for snapshot in sorted(local_cache.glob("snapshots/*"), reverse=True):
-            if snapshot.is_dir() and (snapshot / "pytorch_model.bin").exists():
+            if snapshot.is_dir() and ((snapshot / "pytorch_model.bin").exists() or (snapshot / "model.safetensors").exists()):
                 return snapshot
         return None
 
     def _patch_whisper_generation_config(self, model: WhisperForConditionalGeneration) -> None:
-        """IndicWhisper ships without language/task mappings in generation_config.
-        We load the default whisper-large-v2 generation config to provide standard settings.
+        """IndicWhisper community checkpoints ship without language/task mappings in generation_config.
+        Standard models like openai/whisper-medium already ship with native language mappings.
         """
+        if "indic_whisper" not in self.model_name.lower():
+            return
+
         try:
-            model.generation_config = GenerationConfig.from_pretrained("openai/whisper-large-v2")
-            logger.info("Successfully patched model.generation_config from openai/whisper-large-v2")
-        except Exception as e:
-            logger.warning(f"Could not patch generation config: {e}. Standard defaults will be used.")
+            model.generation_config = GenerationConfig.from_pretrained("openai/whisper-large-v2", local_files_only=True)
+            logger.info("Successfully patched model.generation_config from local openai/whisper-large-v2 cache")
+        except Exception:
+            try:
+                model.generation_config = GenerationConfig.from_pretrained("openai/whisper-large-v2")
+                logger.info("Successfully patched model.generation_config from openai/whisper-large-v2")
+            except Exception as e:
+                logger.warning(f"Could not patch generation config: {e}. Standard defaults will be used.")
 
     def _whisper_generate_kwargs(self, language: str, task: str = "transcribe") -> dict:
         """Build generate kwargs compatible with transformers, using beam search for higher accuracy."""

@@ -92,6 +92,8 @@ class SSEClient:
             if event_type == "token":
                 full_text += event.get("content", "")
             elif event_type == "done":
+                if event.get("answer"):
+                    full_text = event.get("answer")
                 citations = event.get("citations")
                 confidence = event.get("confidence")
                 confidence_label = event.get("confidence_label")

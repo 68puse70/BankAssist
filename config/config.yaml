@@ -46,10 +46,10 @@ models:
 
   # Reranker model
   reranker:
-    model_name: "BAAI/bge-reranker-large"
+    model_name: "BAAI/bge-reranker-base"
     batch_size: 16
     max_length: 512
-    device: "cuda"
+    device: "cpu"
     enabled: true
 
   llm:
@@ -75,6 +75,10 @@ models:
     remote:
       base_url: "https://openrouter.ai/api/v1"
       model: "nvidia/nemotron-3-super-120b-a12b:free"
+      fallback_models:
+        - "google/gemma-2-9b-it:free"
+        - "google/gemma-4-26b-a4b-it:free"
+        - "meta-llama/llama-3.3-70b-instruct:free"
       api_key: "[ENCRYPTION_KEY]"                      # Set via OPENROUTER_API_KEY env var
 
 # -----------------------------------------------------------------------------
@@ -259,3 +263,16 @@ rate_limiting:
   enabled: true
   requests_per_minute: 60
   burst: 10
+
+# -----------------------------------------------------------------------------
+# Multi-Tier Pipeline Cache
+# -----------------------------------------------------------------------------
+cache:
+  enabled: true
+  exact_match_enabled: true
+  semantic_cache_enabled: true
+  semantic_similarity_threshold: 0.95
+  translation_cache_enabled: true
+  tts_cache_enabled: true
+  db_path: "data/pipeline_cache.db"
+

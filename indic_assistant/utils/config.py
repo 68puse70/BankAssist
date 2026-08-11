@@ -22,8 +22,8 @@ class Config:
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
     # STT Settings
-    STT_MODEL = os.getenv("STT_MODEL", "parthiv11/indic_whisper_nodcil")
-    STT_DEVICE = os.getenv("STT_DEVICE", "cpu")  # default to cpu if no torch cuda config is set
+    STT_MODEL = os.getenv("STT_MODEL", "openai/whisper-medium")
+    STT_DEVICE = os.getenv("STT_DEVICE", "cuda")  # default to cuda for fast GPU inference
     STT_LANGUAGE = os.getenv("STT_LANGUAGE", "hi")  # default Whisper language
 
     # VAD Settings

@@ -39,7 +39,15 @@ class RemoteLLM:
     def __init__(self) -> None:
         self.settings = get_settings()
         self.base_url = self.settings.llm_remote_base_url.rstrip("/")
-        self.model = self.settings.llm_remote_model
+        self.primary_model = self.settings.llm_remote_model
+        self.fallback_models = list(getattr(self.settings, "llm_remote_fallback_models", []))
+        self.candidate_models: list[str] = [self.primary_model]
+        for m in self.fallback_models:
+            if m and m not in self.candidate_models:
+                self.candidate_models.append(m)
+
+        self.model = self.primary_model
+        self.active_model = self.primary_model
         self._default_max_tokens = self.settings.llm_max_new_tokens
 
         self.api_keys: list[str] = self._collect_api_keys()
@@ -48,10 +56,24 @@ class RemoteLLM:
         logger.info(
             "remote_llm_initialized",
             provider=self.base_url,
-            model=self.model,
+            primary_model=self.primary_model,
+            fallback_models=self.fallback_models,
             num_keys=len(self.api_keys),
             active_key_hint=self.api_key[:12] + "..." if self.api_key else "None",
         )
+
+    @property
+    def active_model_family(self) -> str:
+        name = (self.active_model or "").lower()
+        if "nemotron" in name:
+            return "nemotron"
+        elif "gemma" in name:
+            return "gemma"
+        elif "llama" in name:
+            return "llama"
+        elif "qwen" in name:
+            return "qwen"
+        return "generic"
 
     def _collect_api_keys(self) -> list[str]:
         keys: list[str] = []
@@ -181,7 +203,7 @@ class RemoteLLM:
                                 retries=_MAX_RETRIES,
                                 status_code=resp.status_code,
                             )
-                            resp.raise_for_status()
+                            return resp
 
                         retry_after = _parse_retry_after(resp) or min(
                             _BASE_DELAY_S * (2 ** attempt) + random.uniform(0, 1),
@@ -228,55 +250,84 @@ class RemoteLLM:
         _temp = temperature if temperature is not None else self.settings.llm_temperature
         _top_p = top_p if top_p is not None else self.settings.llm_top_p
 
-        if system_prompt:
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ]
-        else:
-            messages = [{"role": "user", "content": prompt}]
+        models_to_try = list(self.candidate_models)
+        if self.active_model in models_to_try:
+            models_to_try.remove(self.active_model)
+            models_to_try.insert(0, self.active_model)
 
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": _max_tokens,
-            "temperature": _temp,
-            "top_p": _top_p,
-        }
-        if stop_strings:
-            payload["stop"] = stop_strings
+        last_error: Exception | None = None
 
-        logger.debug(
-            "remote_llm_generate_start",
-            model=self.model,
-            max_tokens=_max_tokens,
-            has_system_prompt=bool(system_prompt),
-        )
+        for model_candidate in models_to_try:
+            if system_prompt:
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ]
+            else:
+                messages = [{"role": "user", "content": prompt}]
 
-        try:
-            resp = self._execute_request_with_retry(
-                f"{self.base_url}/chat/completions",
-                json_payload=payload,
-                stream=False,
-                timeout=240,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            if "choices" not in data or not data["choices"]:
-                err_detail = data.get("error", {}).get("message") or str(data)
-                logger.error("remote_llm_missing_choices_in_response", detail=err_detail)
-                raise LLMInferenceError(f"Remote LLM API error: {err_detail}")
+            payload: dict[str, Any] = {
+                "model": model_candidate,
+                "messages": messages,
+                "max_tokens": _max_tokens,
+                "temperature": _temp,
+                "top_p": _top_p,
+            }
+            if stop_strings:
+                payload["stop"] = stop_strings
 
-            content = data["choices"][0]["message"]["content"]
             logger.debug(
-                "remote_llm_generate_done",
-                input_len=len(prompt),
-                output_len=len(content),
+                "remote_llm_generate_start",
+                model=model_candidate,
+                max_tokens=_max_tokens,
+                has_system_prompt=bool(system_prompt),
             )
-            return content.strip()
-        except requests.RequestException as exc:
-            logger.error("remote_llm_generate_failed", error=str(exc))
-            raise LLMInferenceError(f"Remote LLM request failed: {exc}") from exc
+
+            try:
+                resp = self._execute_request_with_retry(
+                    f"{self.base_url}/chat/completions",
+                    json_payload=payload,
+                    stream=False,
+                    timeout=240,
+                )
+                if resp.status_code >= 400:
+                    err_detail = f"HTTP {resp.status_code}: {resp.text}"
+                    logger.warning("remote_llm_model_http_error", model=model_candidate, detail=err_detail)
+                    last_error = LLMInferenceError(f"Remote LLM HTTP {resp.status_code}: {resp.text}")
+                    continue
+
+                data = resp.json()
+                if "choices" not in data or not data["choices"]:
+                    err_detail = data.get("error", {}).get("message") or str(data)
+                    logger.warning("remote_llm_missing_choices_in_response", model=model_candidate, detail=err_detail)
+                    last_error = LLMInferenceError(f"Remote LLM API error ({model_candidate}): {err_detail}")
+                    continue
+
+                content = data["choices"][0]["message"]["content"]
+                if not content or not content.strip():
+                    logger.warning("remote_llm_empty_content", model=model_candidate)
+                    last_error = LLMInferenceError(f"Remote LLM returned empty content ({model_candidate})")
+                    continue
+
+                if self.active_model != model_candidate:
+                    logger.info("remote_llm_model_failover_success", previous_model=self.active_model, new_model=model_candidate)
+                    self.active_model = model_candidate
+                    self.model = model_candidate
+
+                logger.debug(
+                    "remote_llm_generate_done",
+                    active_model=self.active_model,
+                    input_len=len(prompt),
+                    output_len=len(content),
+                )
+                return content.strip()
+
+            except Exception as exc:
+                logger.warning("remote_llm_generate_failed_for_model", model=model_candidate, error=str(exc))
+                last_error = exc
+
+        logger.error("remote_llm_all_models_failed", candidates=models_to_try, last_error=str(last_error))
+        raise LLMInferenceError(f"All remote LLM models failed. Last error: {last_error}") from last_error
 
     def stream_generate(
         self,
@@ -288,56 +339,78 @@ class RemoteLLM:
         _temp = self.settings.llm_temperature
         _top_p = self.settings.llm_top_p
 
-        if system_prompt:
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ]
-        else:
-            messages = [{"role": "user", "content": prompt}]
+        models_to_try = list(self.candidate_models)
+        if self.active_model in models_to_try:
+            models_to_try.remove(self.active_model)
+            models_to_try.insert(0, self.active_model)
 
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": _max_tokens,
-            "temperature": _temp,
-            "top_p": _top_p,
-            "stream": True,
-        }
+        last_error: Exception | None = None
 
-        logger.debug("remote_llm_stream_start", model=self.model)
+        for model_candidate in models_to_try:
+            if system_prompt:
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ]
+            else:
+                messages = [{"role": "user", "content": prompt}]
 
-        try:
-            resp = self._execute_request_with_retry(
-                f"{self.base_url}/chat/completions",
-                json_payload=payload,
-                stream=True,
-                timeout=240,
-            )
-            resp.raise_for_status()
+            payload: dict[str, Any] = {
+                "model": model_candidate,
+                "messages": messages,
+                "max_tokens": _max_tokens,
+                "temperature": _temp,
+                "top_p": _top_p,
+                "stream": True,
+            }
 
-            for line in resp.iter_lines():
-                if not line:
+            logger.debug("remote_llm_stream_start", model=model_candidate)
+
+            try:
+                resp = self._execute_request_with_retry(
+                    f"{self.base_url}/chat/completions",
+                    json_payload=payload,
+                    stream=True,
+                    timeout=240,
+                )
+                if resp.status_code >= 400:
+                    logger.warning("remote_llm_stream_http_error", model=model_candidate, status=resp.status_code)
+                    last_error = LLMInferenceError(f"Remote LLM stream HTTP {resp.status_code}")
                     continue
-                line = line.decode("utf-8", errors="replace")
-                if line.startswith("data: "):
-                    data_str = line[6:]
-                    if data_str.strip() == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(data_str)
-                        delta = (
-                            data.get("choices", [{}])[0]
-                            .get("delta", {})
-                            .get("content", "")
-                        )
-                        if delta:
-                            yield delta
-                    except json.JSONDecodeError:
+
+                yielded_any = False
+                for line in resp.iter_lines():
+                    if not line:
                         continue
-        except requests.RequestException as exc:
-            logger.error("remote_llm_stream_failed", error=str(exc))
-            raise LLMInferenceError(
-                f"Remote LLM stream failed: {exc}"
-            ) from exc
+                    line_str = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else line
+                    if line_str.startswith("data: "):
+                        data_str = line_str[6:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(data_str)
+                            delta = (
+                                data.get("choices", [{}])[0]
+                                .get("delta", {})
+                                .get("content", "")
+                            )
+                            if delta:
+                                yielded_any = True
+                                yield delta
+                        except json.JSONDecodeError:
+                            continue
+
+                if yielded_any:
+                    if self.active_model != model_candidate:
+                        logger.info("remote_llm_stream_failover_success", previous_model=self.active_model, new_model=model_candidate)
+                        self.active_model = model_candidate
+                        self.model = model_candidate
+                    return
+
+            except Exception as exc:
+                logger.warning("remote_llm_stream_failed_for_model", model=model_candidate, error=str(exc))
+                last_error = exc
+
+        logger.error("remote_llm_stream_all_models_failed", candidates=models_to_try, last_error=str(last_error))
+        raise LLMInferenceError(f"All remote LLM stream attempts failed. Last error: {last_error}") from last_error
 

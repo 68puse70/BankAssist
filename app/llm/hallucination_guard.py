@@ -201,17 +201,33 @@ class HallucinationGuard:
         # Extract sentences containing numerical claims
         numerical_sentences = self._extract_numerical_sentences(answer)
 
+        # Extract overall valid cited numbers
+        overall_cited = set()
+        for match in re.finditer(r'\[Source\s+([\d,\s]+)\]', answer, re.IGNORECASE):
+            for num_str in match.group(1).split(","):
+                try:
+                    num = int(num_str.strip())
+                    if num in chunk_texts:
+                        overall_cited.add(num)
+                except ValueError:
+                    pass
+
         for sentence in numerical_sentences:
             cited_in_sentence = set()
             for match in re.finditer(r'\[Source\s+([\d,\s]+)\]', sentence, re.IGNORECASE):
                 for num_str in match.group(1).split(","):
                     try:
-                        cited_in_sentence.add(int(num_str.strip()))
+                        num = int(num_str.strip())
+                        if num in chunk_texts:
+                            cited_in_sentence.add(num)
                     except ValueError:
                         pass
 
             if not cited_in_sentence:
-                continue  # Uncited numerical claim — handled by citation check
+                cited_in_sentence = overall_cited
+
+            if not cited_in_sentence:
+                cited_in_sentence = set(chunk_texts.keys())
 
             # Check overlap with at least one cited chunk
             sentence_words = set(

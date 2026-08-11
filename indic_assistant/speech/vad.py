@@ -9,7 +9,7 @@ import torch
 import numpy as np
 import logging
 from enum import Enum
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 from dataclasses import dataclass
 
 from indic_assistant.utils.logger import logger
@@ -51,8 +51,23 @@ class VADManager:
     minimum speech/silence durations.
     """
     
-    def __init__(self, config: Optional[VADConfig] = None):
-        self.config = config or VADConfig.from_env()
+    def __init__(
+        self,
+        config: Optional[VADConfig] = None,
+        threshold: Optional[float] = None,
+        min_silence_ms: Optional[int] = None,
+        min_speech_ms: Optional[int] = None,
+        frame_size: Optional[int] = None,
+        sample_rate: Optional[int] = None,
+    ):
+        base_config = config or VADConfig.from_env()
+        self.config = VADConfig(
+            threshold=threshold if threshold is not None else base_config.threshold,
+            min_silence_ms=min_silence_ms if min_silence_ms is not None else base_config.min_silence_ms,
+            min_speech_ms=min_speech_ms if min_speech_ms is not None else base_config.min_speech_ms,
+            frame_size=frame_size if frame_size is not None else base_config.frame_size,
+            sample_rate=sample_rate if sample_rate is not None else base_config.sample_rate,
+        )
         self._model = None
         self._init_model()
         
@@ -65,11 +80,48 @@ class VADManager:
         
         # Audio buffer for segment accumulation
         self._buffer: list[np.ndarray] = []
+        self._chunk_remainder: np.ndarray = np.array([], dtype=np.float32)
         
         logger.info(
             f"VADManager initialized: threshold={self.config.threshold}, "
             f"min_speech={self.config.min_speech_ms}ms, min_silence={self.config.min_silence_ms}ms"
         )
+
+    def process_chunk(self, chunk: Union[bytes, np.ndarray]) -> Optional[np.ndarray]:
+        """
+        Process an arbitrary audio chunk (bytes or numpy array).
+        Buffers samples into 512-sample frames, passes them through VAD,
+        and returns completed speech segment array if speech ended.
+        """
+        if isinstance(chunk, bytes):
+            samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
+        elif isinstance(chunk, np.ndarray):
+            if chunk.dtype == np.int16:
+                samples = chunk.astype(np.float32) / 32768.0
+            else:
+                samples = chunk.astype(np.float32)
+        else:
+            raise TypeError(f"Expected bytes or np.ndarray, got {type(chunk)}")
+
+        if len(samples) == 0:
+            return None
+
+        if len(self._chunk_remainder) > 0:
+            samples = np.concatenate([self._chunk_remainder, samples])
+
+        completed_segment: Optional[np.ndarray] = None
+        frame_size = self.config.frame_size
+
+        while len(samples) >= frame_size:
+            frame = samples[:frame_size]
+            samples = samples[frame_size:]
+
+            state, segment = self.process(frame)
+            if segment is not None:
+                completed_segment = segment
+
+        self._chunk_remainder = samples
+        return completed_segment
     
     def _init_model(self) -> None:
         """Load Silero VAD model from torch hub."""
@@ -153,6 +205,11 @@ class VADManager:
         self._speech_frame_count = 0
         self._silence_frame_count = 0
         self._buffer = []
+        self._chunk_remainder = np.array([], dtype=np.float32)
+    
+    def reset(self) -> None:
+        """Public reset method."""
+        self.force_reset()
     
     def get_buffered_audio(self) -> np.ndarray:
         """Get currently buffered audio (if any)."""
@@ -167,6 +224,11 @@ class VADManager:
     
     @property
     def is_in_speech(self) -> bool:
+        return self._in_speech
+
+    @property
+    def is_speaking(self) -> bool:
+        """Alias for is_in_speech for RealtimeSTTProcessor compatibility."""
         return self._in_speech
     
     @property

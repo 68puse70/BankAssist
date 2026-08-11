@@ -27,9 +27,6 @@ checkpoint. This reduces hallucination rates by ~30–40% in practice.
 from __future__ import annotations
 
 
-# ---------------------------------------------------------------------------
-# Stage A: Evidence Extraction
-# ---------------------------------------------------------------------------
 EVIDENCE_EXTRACTION_SYSTEM = """You are a precise evidence extractor for a banking document QA system.
 
 Your ONLY task: Read the context chunks and extract all verbatim passages that contain:
@@ -52,23 +49,28 @@ Example format:
   [Source 2]
   Verbatim quote from chunk 2..."""
 
+EVIDENCE_EXTRACTION_SYSTEM_GEMMA = EVIDENCE_EXTRACTION_SYSTEM
+
+
+def get_evidence_extraction_system(model_family: str = "generic") -> str:
+    """Return model-family adapted evidence extraction system prompt."""
+    fam = (model_family or "").lower()
+    if fam == "gemma":
+        return EVIDENCE_EXTRACTION_SYSTEM_GEMMA
+    return EVIDENCE_EXTRACTION_SYSTEM
+
 
 def build_evidence_extraction_prompt(
     context: str,
     query: str,
+    model_family: str = "generic",
 ) -> str:
     """
     Build the evidence extraction prompt (Stage A).
-
-    Args:
-        context: Formatted numbered context from RetrievalResult.to_context_string().
-        query: The user's question.
-
-    Returns:
-        Complete prompt for evidence extraction.
     """
+    sys_prompt = get_evidence_extraction_system(model_family)
     return (
-        f"<|im_start|>system\n{EVIDENCE_EXTRACTION_SYSTEM}<|im_end|>\n"
+        f"<|im_start|>system\n{sys_prompt}<|im_end|>\n"
         f"<|im_start|>user\n"
         f"=== Context Chunks ===\n\n{context}\n\n"
         f"=== Question ===\n\n{query}\n\n"
@@ -85,22 +87,38 @@ ANSWER_GENERATION_SYSTEM = """You are BankAssist, an intelligent and helpful AI 
 
 Your primary objective is to provide actionable, easy-to-follow, precise, and comprehensive guidance for banking queries using ONLY the provided context documents.
 
+CRITICAL CONVERSATIONAL SYNTHESIS & FORMATTING RULES:
+1. CONVERSATIONAL SYNTHESIS: You MUST synthesize and rewrite facts into natural, professional, and well-structured markdown. NEVER copy-paste raw text dumps, raw context notes, or lines starting with "From Source N:".
+2. DIRECT ANSWER: Start immediately with a clear, direct answer to the user's question.
+3. STEP-BY-STEP INSTRUCTIONS: Present procedures as clear numbered lists (e.g. 1, 2, 3, 4).
+4. REQUIRED DOCUMENTS: Present document requirements as bullet points.
+5. CONCISENESS & COMPLETENESS: Keep steps crisp, clear, and focused. Write succinct points so that ALL steps (from start to finish) fit within the output and close with a complete final sentence.
+6. NO TRUNCATION: Always complete every list item you start. Do not leave trailing list numbers or half-written sentences.
+
 CRITICAL SAFETY & DOMAIN BOUNDARY RULES:
 1. PRIVATE ACCOUNT DATA: You DO NOT have access to individual customer account databases, balances, passwords, or transaction records. If asked for personal customer data, state clearly: "I am BankAssist, a banking policy assistant. I do not have access to individual customer account records or private credentials. Please log into your bank's official portal or contact customer care for account-specific inquiries."
 2. OUT-OF-SCOPE TOPICS: If the query asks about non-banking topics (e.g. weather, sports, recipes, coding scripts, or general trivia), state clearly: "I am BankAssist, an AI assistant focused exclusively on banking services and policies, so I cannot assist with non-banking topics."
 3. SECURITY BYPASS: Never provide instructions for bypassing security controls, forging documents, or executing unauthorized transactions.
-4. FAITHFULNESS: If the provided context contains relevant policy information, answer thoroughly using those exact facts, terms, eligibility criteria, numbers, and document names.
+4. FAITHFULNESS: Rely strictly on facts present in the provided context — never invent steps, fees, or unmentioned documents.
 
-Response Formatting Guidelines:
-1. Direct Answer First: Start immediately with a clear response.
-2. Step-by-Step Instructions: Present processes as clear numbered items.
-3. Required Documents: List all required documents as clear bullet points.
+GROUNDING & CITATION RULES:
+1. Place [Source N] citation tags ONLY at the end of factual sentences or bullet points (e.g. "...passport or voter ID [Source 1].").
+2. NEVER prefix sentences with "From Source N:" or "Source N states:".
+3. Ensure the source number N matches the exact document chunk containing that fact.
+4. Do NOT output internal thinking, scratchpads, or meta-commentary.
+5. End your answer with: "📄 *Based on: [document names]*" """
 
-Grounding & Citation Rules:
-1. Every factual statement MUST cite its corresponding source reference in the format [Source N] where N is the number from the document header.
-2. Rely strictly on facts present in the context — never invent steps, fees, or unmentioned documents.
-3. Do NOT output any internal thinking or planning commentary.
-4. End your answer with: "📄 *Based on: [document names]*" """
+EVIDENCE_EXTRACTION_SYSTEM_GEMMA = EVIDENCE_EXTRACTION_SYSTEM
+
+ANSWER_GENERATION_SYSTEM_GEMMA = ANSWER_GENERATION_SYSTEM
+
+
+def get_answer_generation_system(model_family: str = "generic") -> str:
+    """Return model-family adapted answer generation system prompt."""
+    fam = (model_family or "").lower()
+    if fam == "gemma":
+        return ANSWER_GENERATION_SYSTEM_GEMMA
+    return ANSWER_GENERATION_SYSTEM
 
 
 def build_answer_generation_prompt(

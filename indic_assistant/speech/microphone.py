@@ -9,7 +9,10 @@ import threading
 from typing import Optional
 
 import numpy as np
-import pyaudio
+try:
+    import pyaudio
+except ImportError:
+    pyaudio = None
 
 from indic_assistant.utils.config import Config
 from indic_assistant.utils.logger import logger
@@ -48,6 +51,8 @@ class MicrophoneStream:
             if self._running:
                 logger.warning("MicrophoneStream already running")
                 return
+            if pyaudio is None:
+                raise RuntimeError("PyAudio package is not installed.")
             
             self._audio = pyaudio.PyAudio()
             
@@ -197,6 +202,8 @@ class MicrophoneStream:
     @staticmethod
     def list_devices() -> list[dict]:
         """List available audio input devices."""
+        if pyaudio is None:
+            return []
         audio = pyaudio.PyAudio()
         devices = []
         for i in range(audio.get_device_count()):
@@ -214,6 +221,8 @@ class MicrophoneStream:
 
 def find_default_input_device() -> Optional[int]:
     """Find system default input device index."""
+    if pyaudio is None:
+        return None
     audio = pyaudio.PyAudio()
     try:
         info = audio.get_default_input_device_info()

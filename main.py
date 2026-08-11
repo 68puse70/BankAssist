@@ -73,16 +73,32 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.error("vectordb_connection_failed", error=str(exc))
 
-    # 2. Warm up lazy loaders for embedder and LLM
+    # 2. Warm up lazy loaders for embedder, cache, STT, translator, and LLM
     try:
         from app.embeddings.bge_embedder import BGEEmbedder  # noqa: PLC0415
+        from app.cache.multi_tier_cache import get_multi_tier_cache  # noqa: PLC0415
+
         embedder = BGEEmbedder()
         embedder.load_model()
-        
-        llm = get_qwen3_model()
-        llm.load_model()
-        
-        logger.info("embedding_and_llm_models_warmed_up")
+
+        cache = get_multi_tier_cache()
+        logger.info("multi_tier_cache_warmed_up")
+
+        try:
+            from indic_assistant.speech.stt import SpeechToText  # noqa: PLC0415
+            stt = SpeechToText()
+            logger.info("stt_model_warmed_up")
+        except Exception as exc:
+            logger.warning("stt_warmup_skipped", error=str(exc))
+
+        try:
+            from indic_assistant.translation.translator import Translator  # noqa: PLC0415
+            translator = Translator()
+            logger.info("translator_model_warmed_up")
+        except Exception as exc:
+            logger.warning("translator_warmup_skipped", error=str(exc))
+
+        logger.info("all_models_eagerly_warmed_up")
     except Exception as exc:
         logger.error("model_warmup_failed", error=str(exc))
 

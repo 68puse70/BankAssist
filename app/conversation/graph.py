@@ -258,6 +258,13 @@ def node_validate_answer(state: ConversationState) -> dict[str, Any]:
         verified_answer = answer
 
     if guard_status == GuardResult.FAIL or not confidence.passed:
+        try:
+            from app.cache.multi_tier_cache import get_multi_tier_cache  # noqa: PLC0415
+            query = state.get("rewritten_query", state.get("user_query", ""))
+            if query:
+                get_multi_tier_cache().evict_exact(query)
+        except Exception:
+            pass
         return {
             "confidence_result": confidence,
             "guard_result": guard_status,

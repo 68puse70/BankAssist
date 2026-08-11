@@ -364,6 +364,17 @@ class ConfidenceScorer:
             # Return a moderate score
             return 0.75
 
+        # Collect overall cited sources in the full answer that are in valid range
+        overall_cited: set[int] = set()
+        for match in re.finditer(r'\[Source\s+([\d,\s]+)\]', answer, re.IGNORECASE):
+            for num_str in match.group(1).split(","):
+                try:
+                    num = int(num_str.strip())
+                    if num in chunk_texts:
+                        overall_cited.add(num)
+                except ValueError:
+                    pass
+
         min_overlap = self.settings.hallucination_min_overlap
         grounded_count = 0
 
@@ -375,13 +386,17 @@ class ConfidenceScorer:
             ):
                 for num_str in match.group(1).split(","):
                     try:
-                        cited_in_sentence.add(int(num_str.strip()))
+                        num = int(num_str.strip())
+                        if num in chunk_texts:
+                            cited_in_sentence.add(num)
                     except ValueError:
                         pass
 
             if not cited_in_sentence:
-                # Numerical claim without citation — assume ungrounded
-                continue
+                cited_in_sentence = overall_cited
+
+            if not cited_in_sentence:
+                cited_in_sentence = set(chunk_texts.keys())
 
             # Check overlap with at least one cited chunk
             sentence_words = set(

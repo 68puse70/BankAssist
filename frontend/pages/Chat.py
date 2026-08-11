@@ -300,8 +300,13 @@ elif input_type == "Voice File Upload":
 elif input_type == "Live Microphone":
     st.session_state.auto_submit = True
 
-    if st.session_state.get("vad") is None:
+    if st.session_state.get("vad") is None or not hasattr(st.session_state.get("vad"), "process_chunk"):
         with st.spinner("Loading VAD model..."):
+            import importlib
+            import indic_assistant.speech.vad
+            import indic_assistant.speech.realtime_stt
+            importlib.reload(indic_assistant.speech.vad)
+            importlib.reload(indic_assistant.speech.realtime_stt)
             from indic_assistant.speech.vad import VADManager
             st.session_state.vad = VADManager(threshold=0.3)
 
@@ -322,6 +327,13 @@ elif input_type == "Live Microphone":
             st.info("🔇 Microphone is **OFF** — click Start Mic to begin.")
 
     _vad = st.session_state.vad
+    if _vad is None or not hasattr(_vad, "process_chunk"):
+        import importlib
+        import indic_assistant.speech.vad
+        importlib.reload(indic_assistant.speech.vad)
+        from indic_assistant.speech.vad import VADManager
+        st.session_state.vad = VADManager(threshold=0.3)
+        _vad = st.session_state.vad
     _stt = get_stt_engine()
     _lang = src_lang
     _queue = st.session_state.result_queue
@@ -525,26 +537,17 @@ if query_submitted:
         "timestamp": time.strftime("%H:%M:%S"),
     })
 
+    t_start = time.time()
     pipeline_ph = st.empty()
     with pipeline_ph:
-        render_pipeline(st.session_state.pipeline_status)
-
-    with st.spinner("Processing through the multilingual speech/RAG pipeline..."):
-        t_start = time.time()
-        translator = get_translator()
-        raw_transcription = ""
-        english_query = ""
-
-        # 1. STT
         st.session_state.pipeline_status["stt"] = "running"
-        with pipeline_ph:
-            render_pipeline(st.session_state.pipeline_status)
+        render_pipeline(st.session_state.pipeline_status)
 
         if input_type == "Voice File Upload" and voice_audio_file:
             try:
-                stt_engine = get_stt_engine()
-                audio_data = load_audio_for_stt(voice_audio_file)
-                raw_transcription = stt_engine.transcribe(audio_data, src_lang)
+                audio_bytes_data = voice_audio_file.getvalue()
+                stt_res = api.transcribe_audio(audio_bytes_data, src_lang)
+                raw_transcription = stt_res.get("text", "")
                 st.info(f"🎙️ **ASR Transcribed Text:** {raw_transcription}")
             except Exception as e:
                 st.error(f"STT Transcription failed: {e}")
@@ -559,20 +562,17 @@ if query_submitted:
             st.stop()
 
         st.session_state.pipeline_status["stt"] = "completed"
-        try:
-            get_stt_engine().unload_model()
-        except Exception:
-            pass
         st.session_state.pipeline_status["translation"] = "running"
         with pipeline_ph:
             render_pipeline(st.session_state.pipeline_status)
 
-        # 2. Translate to English
+        # 2. Translate to English via API
         if input_type == "Live Microphone":
             english_query = raw_transcription
         else:
             try:
-                english_query = translator.translate_to_english(raw_transcription, src_lang)
+                trans_res = api.translate_text(raw_transcription, src_lang=src_lang, tgt_lang="en")
+                english_query = trans_res.get("translated_text", raw_transcription)
                 st.info(f"🔠 **English Translation:** {english_query}")
             except Exception as e:
                 st.warning(f"Translation to English failed: {e}")
@@ -626,32 +626,21 @@ if query_submitted:
         st.session_state.pipeline_status["llm"] = "completed"
 
         if not pipeline_aborted and rag_response:
-            st.subheader("RAG Core Response (English)")
-            st.markdown(_linkify_sources(rag_response, citations), unsafe_allow_html=True)
-
-
-
-
-            st.metric(
-                "Safety Grounding Confidence",
-                f"{confidence:.2f}",
-                delta=confidence_label,
-                delta_color="normal" if confidence >= 0.4 else "inverse",
-            )
-
             drain_result_queue(src_lang)
             pipeline_aborted = check_barge_in()
 
-            # 4. Translate back
+            # 4. Translate back via API
             st.session_state.pipeline_status["translation"] = "running"
             with pipeline_ph:
                 render_pipeline(st.session_state.pipeline_status)
 
             try:
                 clean_rag_response = strip_markdown(rag_response)
-                translated_response = translator.translate_from_english(clean_rag_response, src_lang)
-                st.subheader(f"Response in {SUPPORTED_LANGUAGES.get(src_lang, src_lang)}")
-                st.markdown(_linkify_sources(translated_response, citations), unsafe_allow_html=True)
+                if src_lang != "en":
+                    trans_res = api.translate_text(clean_rag_response, src_lang="en", tgt_lang=src_lang)
+                    translated_response = trans_res.get("translated_text", rag_response)
+                else:
+                    translated_response = rag_response
             except Exception as e:
                 st.warning(f"Translation back failed: {e}")
                 translated_response = rag_response
@@ -660,7 +649,49 @@ if query_submitted:
             drain_result_queue(src_lang)
             pipeline_aborted = check_barge_in()
 
-            # 5. TTS
+            # Combined output: English response first, followed by target language response
+            if src_lang != "en" and translated_response and translated_response != rag_response:
+                combined_content = (
+                    f"### English Response\n\n"
+                    f"{_linkify_sources(rag_response, citations)}\n\n"
+                    f"---\n\n"
+                    f"### Response in {SUPPORTED_LANGUAGES.get(src_lang, src_lang)}\n\n"
+                    f"{_linkify_sources(translated_response, citations)}"
+                )
+            else:
+                combined_content = _linkify_sources(rag_response or translated_response, citations)
+
+            # Append & render text response IMMEDIATELY
+            elapsed_ms = (time.time() - t_start) * 1000
+            assistant_msg = {
+                "role": "assistant",
+                "content": combined_content,
+                "audio": None,
+                "timestamp": time.strftime("%H:%M:%S"),
+                "extra": {
+                    "citations": citations,
+                    "confidence": confidence,
+                    "confidence_label": confidence_label,
+                    "latency_ms": elapsed_ms,
+                    "intermediate_results": {},
+                },
+            }
+            st.session_state.messages.append(assistant_msg)
+            st.session_state.conversation_history.append({
+                "query": raw_transcription,
+                "response": combined_content,
+                "metrics": {
+                    "total_latency_ms": elapsed_ms,
+                    "llm_latency_ms": elapsed_ms,
+                    "stt_latency_ms": 0,
+                    "translation_latency_ms": 0,
+                    "retrieval_latency_ms": 0,
+                    "tts_latency_ms": 0,
+                },
+                "citations": citations,
+            })
+
+            # 5. TTS via API
             enable_tts = st.session_state.get("enable_tts", True)
             if not pipeline_aborted and enable_tts:
                 st.session_state.pipeline_status["tts"] = "running"
@@ -669,27 +700,19 @@ if query_submitted:
 
                 with st.spinner("Synthesizing speech response..."):
                     try:
-                        tts_engine = get_tts_engine()
-                        if getattr(tts_engine, "on_cpu", False):
-                            st.warning("TTS running on CPU — each chunk may take 30s+")
+                        import base64  # noqa: PLC0415
                         speaker_name = st.session_state.get("speaker", "Rohit")
-                        speaker_desc = SPEAKER_DESCRIPTIONS.get(speaker_name, SPEAKER_DESCRIPTIONS["Rohit"])
-
-                        from indic_assistant.speech.speech_formatter import format_for_tts
-                        speech_text = format_for_tts(translated_response, language=src_lang)
-
-                        temp_dir = tempfile.gettempdir()
-                        audio_out_path = os.path.join(temp_dir, f"response_{st.session_state.session_id}.wav")
-
-                        drain_result_queue(src_lang)
-                        if not check_barge_in():
-                            tts_success, audio_bytes = synthesize_audio_to_file(tts_engine, speech_text, speaker_desc, audio_out_path)
-                            if tts_success:
-                                st.success("Voice response synthesized successfully!")
-                            else:
-                                st.error("Failed to synthesize speech.")
+                        tts_res = api.synthesize_tts(translated_response or rag_response, language=src_lang, speaker=speaker_name)
+                        audio_b64 = tts_res.get("audio_b64", "")
+                        if audio_b64:
+                            audio_bytes = base64.b64decode(audio_b64)
+                            tts_success = True
+                            assistant_msg["audio"] = audio_bytes
+                            st.success("Voice response synthesized successfully!")
+                        else:
+                            st.warning("Speech synthesis unavailable or timed out.")
                     except Exception as e:
-                        st.error(f"Speech synthesis error: {e}")
+                        st.warning(f"Speech synthesis skipped: {e}")
 
                 st.session_state.pipeline_status["tts"] = "completed"
             elif not pipeline_aborted and not enable_tts:
@@ -703,35 +726,6 @@ if query_submitted:
 
     st.session_state.pipeline_status = {}
 
-    # Save turn
-    elapsed_ms = (time.time() - t_start) * 1000
-    assistant_msg = {
-        "role": "assistant",
-        "content": translated_response or rag_response,
-        "audio": audio_bytes if tts_success else None,
-        "timestamp": time.strftime("%H:%M:%S"),
-        "extra": {
-            "citations": citations,
-            "confidence": confidence,
-            "confidence_label": confidence_label,
-            "latency_ms": elapsed_ms,
-            "intermediate_results": {},
-        },
-    }
-    st.session_state.messages.append(assistant_msg)
-    st.session_state.conversation_history.append({
-        "query": raw_transcription,
-        "response": translated_response or rag_response,
-        "metrics": {
-            "total_latency_ms": elapsed_ms,
-            "llm_latency_ms": elapsed_ms,
-            "stt_latency_ms": 0,
-            "translation_latency_ms": 0,
-            "retrieval_latency_ms": 0,
-            "tts_latency_ms": 0,
-        },
-        "citations": citations,
-    })
     st.session_state._pipeline_completed_at = time.time()
     st.session_state._pipeline_running = False
 

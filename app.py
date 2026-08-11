@@ -58,18 +58,18 @@ SUPPORTED_LANGUAGES = {
 # ---------------------------------------------------------------------------
 @st.cache_resource
 def get_translator():
-    from indic_assistant.translation.translator import Translator
-    return Translator()
+    from frontend.services.api import get_api  # noqa: PLC0415
+    return get_api()
 
 @st.cache_resource
 def get_stt_engine():
-    from indic_assistant.speech.stt import SpeechToText
-    return SpeechToText()
+    from frontend.services.api import get_api  # noqa: PLC0415
+    return get_api()
 
 @st.cache_resource(ttl=3600)
 def get_tts_engine():
-    from indic_assistant.tts.factory import get_tts_engine as _factory
-    return _factory()
+    from frontend.services.api import get_api  # noqa: PLC0415
+    return get_api()
 
 @st.cache_resource
 def get_session_manager() -> SessionManager:
@@ -230,7 +230,6 @@ def main():
         st.session_state.chat_history = []
     if "tts_version" not in st.session_state:
         st.session_state.tts_version = 0
-<<<<<<< HEAD
     if "retry_segment_id" not in st.session_state:
         st.session_state.retry_segment_id = None
     # Shared mutable list used as a global segment ID counter.
@@ -239,8 +238,6 @@ def main():
     # the processor is recreated (e.g. after mic toggle or rerun).
     if "segment_id_counter" not in st.session_state:
         st.session_state.segment_id_counter = [0]
-=======
->>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
     # Shared RAG resources
     session_mgr = get_session_manager()
 
@@ -277,11 +274,8 @@ def main():
             st.session_state.session_id = f"sess_{uuid.uuid4().hex[:8]}"
             st.session_state.chat_history.clear()
             st.session_state.tts_version += 1
-<<<<<<< HEAD
             st.session_state.retry_segment_id = None
             st.session_state.segment_id_counter = [0]  # reset global ID counter
-=======
->>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
             st.rerun()
 
     # ---------------------------------------------------------------------------
@@ -333,7 +327,7 @@ def main():
                 if st.button("Process Speech File", use_container_width=True):
                     query_submitted = True
 
-<<<<<<< HEAD
+
             col_mic, col_stat = st.columns([1, 3])
             with col_mic:
                 if st.button("⏹ Stop Mic" if st.session_state.mic_on else "🎤 Start Mic", use_container_width=True):
@@ -347,7 +341,14 @@ def main():
                 else:
                     st.info("🔇 Microphone is **OFF** — click Start Mic to begin.")
 
-            _vad = st.session_state.vad
+            _vad = st.session_state.get("vad")
+            if _vad is None or not hasattr(_vad, "process_chunk"):
+                import importlib
+                import indic_assistant.speech.vad
+                importlib.reload(indic_assistant.speech.vad)
+                from indic_assistant.speech.vad import VADManager
+                st.session_state.vad = VADManager(threshold=0.3)
+                _vad = st.session_state.vad
             _stt = get_stt_engine()
             _lang = src_lang
             _queue = st.session_state.result_queue
@@ -558,7 +559,6 @@ def main():
                         st.warning(f"Translation to English failed: {e}")
                         english_query = raw_transcription
 
-<<<<<<< HEAD
                     # NOTE: We deliberately do NOT call check_barge_in() here.
                     # A barge_in event from the user speaking Q2 while Q1's TTS
                     # was playing was previously sitting in the queue and would
@@ -566,8 +566,6 @@ def main():
                     # check for barge-in is right before (and during) TTS
                     # synthesis — not before RAG.
                     pipeline_aborted = False
-=======
->>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
                     rag_response = ""
                     confidence = 0.0
                     confidence_label = "UNKNOWN"
