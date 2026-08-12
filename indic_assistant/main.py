@@ -164,7 +164,7 @@ class MultilingualAssistant:
                             "message": english_translation,
                             "stream": False
                         }
-                        response = requests.post(url, json=payload, timeout=180)
+                        response = requests.post(url, json=payload, timeout=None)
                         if response.status_code == 200:
                             data = response.json()
                             llm_response = data.get("answer", "")

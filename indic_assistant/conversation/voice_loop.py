@@ -167,7 +167,7 @@ class VoiceConversationLoop:
             resp = requests.post(
                 f"{self.rag_api_url}/chat",
                 json=payload,
-                timeout=180,
+                timeout=None,
             )
             if resp.status_code == 200:
                 return resp.json().get("answer", "I couldn't find an answer.")

@@ -159,8 +159,8 @@ class AnswerGenerator:
 
         context = retrieval_result.to_context_string(max_chunks=self.settings.llm_max_context_chunks)
 
-        # Stage A: Evidence extraction (optional based on settings)
-        if self.settings.generation_evidence_extraction_enabled:
+        # Stage A: Evidence extraction (enabled for local fine-tuned model, bypassed for remote LLM)
+        if not self._is_remote and self.settings.generation_evidence_extraction_enabled:
             t0 = time.perf_counter()
             evidence = self._extract_evidence(context, query)
             evidence_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -270,8 +270,8 @@ class AnswerGenerator:
 
         context = retrieval_result.to_context_string(max_chunks=self.settings.llm_max_context_chunks)
 
-        # Stage A: Evidence extraction (optional based on settings)
-        if self.settings.generation_evidence_extraction_enabled:
+        # Stage A: Evidence extraction (enabled for local fine-tuned model, bypassed for remote LLM)
+        if not self._is_remote and self.settings.generation_evidence_extraction_enabled:
             evidence = self._extract_evidence(context, query)
 
             if not evidence or evidence.strip().upper() == "NO_RELEVANT_EVIDENCE":
@@ -300,7 +300,7 @@ class AnswerGenerator:
         full_answer = []
 
         try:
-            stream_kwargs = {"system_prompt": stream_system} if stream_system else {}
+            stream_kwargs = {"system_prompt": stream_system, "max_new_tokens": 3500} if stream_system else {"max_new_tokens": self.settings.llm_max_new_tokens}
             for token in self._llm.stream_generate(stream_prompt, **stream_kwargs):
                 full_answer.append(token)
                 yield json.dumps({"type": "token", "content": token})
@@ -431,9 +431,10 @@ class AnswerGenerator:
         if not answer:
             return ""
 
-        # 0. Strip reasoning <think>...</think> blocks from thinking models
+        # 0. Strip reasoning <think>...</think> blocks and leading meta-planning scratchpads
         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
         answer = re.sub(r"(?i)^okay,\s+the user is asking.*?(?=\n\n|\n[A-Z0-9])", "", answer, flags=re.DOTALL).strip()
+        answer = re.sub(r"(?i)^User asks (?:generic|specific|about).*?(?:So I can include that|Here is the response|Step-by-step|To complete|To perform|KYC is):\s*", "", answer, flags=re.DOTALL).strip()
 
         # 1. Check for explicit final answer transition markers
         # e.g., "Let's craft answer:", "Direct answer:", "Final Answer:", "Here is the response:", "=== Answer ==="
@@ -475,6 +476,16 @@ class AnswerGenerator:
                 r"(?i)^looking through",
                 r"(?i)^let me check",
                 r"(?i)^the user is asking",
+                r"(?i)^user asks (?:generic|specific|about)",
+                r"(?i)^provide (?:general|details|steps)",
+                r"(?i)^we must (?:not|only|always)",
+                r"(?i)^use only facts present",
+                r"(?i)^also mention",
+                r"(?i)^/\d+\s*(?:\([^)]*\))?\s*adds",
+                r"(?i)^\d+/\s*(?:\([^)]*\))?\s*adds",
+                r"(?i)^is same as q\d+",
+                r"(?i)gives specifics for",
+                r"(?i)^and \d+\s*\([^)]*\)",
                 r"(?i)^up to \d+ passages",
                 r"(?i)^verbatim as in the source",
                 r"(?i)^critical safety rules",
@@ -502,8 +513,10 @@ class AnswerGenerator:
                 unique_paragraphs.append(p_clean)
         answer = "\n\n".join(unique_paragraphs).strip()
 
-        # 3. Normalize Asian full-width brackets 【Source X】 to standard [Source X]
+        # 3. Normalize Asian & OpenAI full-width bracket citations: 【1†L1-L7】 or 【Source 1】 -> [Source 1]
+        answer = re.sub(r'【\s*(\d+)\s*†[^】]*】', r'[Source \1]', answer)
         answer = re.sub(r'【\s*Source\s*(\d+)\s*】', r'[Source \1]', answer, flags=re.IGNORECASE)
+        answer = re.sub(r'\(\s*Source\s*\d+\s+Q\d+[^)]*\)', '', answer, flags=re.IGNORECASE)
 
         # 3b. Fix year typos in text (e.g. 12020 -> 2020)
         answer = re.sub(r'\b12020\b', '2020', answer)

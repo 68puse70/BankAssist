@@ -158,7 +158,7 @@ class RemoteLLM:
         url: str,
         json_payload: dict[str, Any],
         stream: bool = False,
-        timeout: int = 240,
+        timeout: Optional[int] = None,
     ) -> requests.Response:
         """
         Executes an HTTP POST with retry + exponential backoff + automatic key rotation on 429 / 402 errors.

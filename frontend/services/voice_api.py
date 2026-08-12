@@ -96,7 +96,7 @@ class VoiceAPIClient:
         logger.info(f"Connecting to {ws_url}")
         
         try:
-            self._ws = websocket.create_connection(ws_url, timeout=10)
+            self._ws = websocket.create_connection(ws_url, timeout=None)
             self._connected = True
             
             # Send initial config

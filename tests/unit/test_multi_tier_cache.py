@@ -162,4 +162,41 @@ def test_clean_and_normalize_answer_truncation_repair():
     assert cleaned.endswith("3. Select NEFT and authorize the transfer [Source 1].")
 
 
+def test_clean_and_normalize_answer_filters_nemotron_prompt_leaks():
+    """Test that AnswerGenerator._clean_and_normalize_answer strips internal Nemotron prompt planning leaks."""
+    from app.llm.generator import AnswerGenerator
+
+    leaked_output = (
+        'User asks generic "How to do KYC". [Source 3] Provide general steps: gather documents (OVD, PAN, etc.) [Source 3]\n'
+        'We must not invent steps. [Source 3] Use only facts present.\n\n'
+        'To complete KYC, you need to provide identity and address proof [Source 1].\n'
+        '1. Gather required documents: Passport, Voter ID, or Aadhaar [Source 1].\n'
+        '2. Visit your bank branch or use e-KYC/V-CIP [Source 1].'
+    )
+
+    generator = AnswerGenerator()
+    cleaned = generator._clean_and_normalize_answer(leaked_output)
+
+    assert 'User asks generic' not in cleaned
+    assert 'We must not invent steps' not in cleaned
+    assert 'Use only facts present' not in cleaned
+    assert cleaned.startswith('To complete KYC')
+
+
+def test_clean_and_normalize_answer_converts_openai_dagger_citations():
+    """Test that AnswerGenerator._clean_and_normalize_answer converts 【1†L1-L7】 to [Source 1]."""
+    from app.llm.generator import AnswerGenerator
+
+    output = "To perform NEFT, log in to internet banking【1†L1-L7】 and select NEFT【4†L1-L7】【5†L1-L7】."
+
+    generator = AnswerGenerator()
+    cleaned = generator._clean_and_normalize_answer(output)
+
+    assert "【1†L1-L7】" not in cleaned
+    assert "[Source 1]" in cleaned
+    assert "[Source 4, 5]" in cleaned
+
+
+
+
 

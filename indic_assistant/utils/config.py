@@ -47,6 +47,11 @@ class Config:
     TTS_LANGUAGE = os.getenv("TTS_LANGUAGE", "hi")
     TTS_DEVICE = os.getenv("TTS_DEVICE", "cuda")
 
+    # OmniVoice Settings (cloud TTS via HF Space — no local GPU required)
+    OMNIVOICE_HF_SPACE = os.getenv("OMNIVOICE_HF_SPACE", "k2-fsa/OmniVoice")
+    OMNIVOICE_LANGUAGE = os.getenv("OMNIVOICE_LANGUAGE", "hi")  # language code (hi, en, ta, te, etc.)
+    OMNIVOICE_SPEED = float(os.getenv("OMNIVOICE_SPEED", "1.0"))
+
     # RAG Integration Settings
     RAG_ENABLED = os.getenv("RAG_ENABLED", "false").lower() == "true"
     RAG_INTEGRATION_MODE = os.getenv("RAG_INTEGRATION_MODE", "api")  # options: api, python
