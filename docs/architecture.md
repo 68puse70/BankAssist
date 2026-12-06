@@ -207,9 +207,6 @@ streamlit run app.py
 # Voice CLI
 python -m indic_assistant.main
 
-# Benchmark
-python benchmark_stt_translation.py --mic --language hi
-python benchmark_stt_translation.py --dir test_audio --language ta
 ```
 
 ---

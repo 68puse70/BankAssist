@@ -61,6 +61,14 @@ bank_data/
 *.db
 *.sqlite3
 
+# Local archive and development-only tests
+/other/
+/tests/
+/indic_assistant/speech/speech_formatter/tests/
+/app/evaluation/safety_test_dataset.py
+/app/evaluation/summary_test_dataset.py
+/app/evaluation/test_dataset.py
+
 # Large ML Models & Fine-Tuning Checkpoints / Event logs
 fine tuned qwen/
 notebooks/

@@ -20,6 +20,7 @@ class Config:
     # Default to Gemini if key is provided or system key exists
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+    DEEPL_API_KEY = os.getenv("DEEPL_API_KEY", "")
 
     # STT Settings
     STT_MODEL = os.getenv("STT_MODEL", "openai/whisper-medium")

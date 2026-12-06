@@ -217,6 +217,7 @@ class GoogleDriveIngestor:
     # -----------------------------------------------------------------------
     async def detect_changes(
         self,
+        category: str | None = None,
     ) -> tuple[
         list[DocumentRecord],  # new
         list[DocumentRecord],  # updated
@@ -236,6 +237,9 @@ class GoogleDriveIngestor:
 
         for drive_file in drive_files:
             existing = self._registry.get_by_drive_id(drive_file.file_id)
+            record_category = existing.category if existing else "google_drive"
+            if category is not None and category != record_category:
+                continue
 
             if existing is None:
                 # New file
@@ -244,7 +248,7 @@ class GoogleDriveIngestor:
                     source=DocumentSource.GOOGLE_DRIVE,
                     source_url=drive_file.web_view_link,
                     drive_file_id=drive_file.file_id,
-                    category="google_drive",
+                    category=record_category,
                     status=DocumentStatus.PENDING,
                     drive_modified_time=drive_file.modified_time,
                     drive_md5=drive_file.md5_checksum,
@@ -258,7 +262,8 @@ class GoogleDriveIngestor:
                 )
             else:
                 # Check for update via md5Checksum or modifiedTime
-                if (
+                needs_retry = existing.status != DocumentStatus.INDEXED
+                if self._settings.ingestion_force_reindex or needs_retry or (
                     drive_file.md5_checksum
                     and existing.drive_md5
                     and drive_file.md5_checksum != existing.drive_md5
@@ -284,6 +289,7 @@ class GoogleDriveIngestor:
             r
             for r in self._registry.list_indexed()
             if r.source == DocumentSource.GOOGLE_DRIVE
+            and (category is None or r.category == category)
         ]
         for record in all_drive_records:
             if (

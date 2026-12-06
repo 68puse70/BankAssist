@@ -1,4 +1,9 @@
+import json
+from contextvars import ContextVar
+from urllib.request import Request, urlopen
+
 from deep_translator import GoogleTranslator, MyMemoryTranslator
+from indic_assistant.utils.config import Config
 from indic_assistant.utils.logger import logger
 
 MYMEMORY_LANG_MAP = {
@@ -13,22 +18,42 @@ MYMEMORY_LANG_MAP = {
     "pa": "pa-IN",
 }
 
-_USED_FALLBACK: dict[str, bool] = {}
+DEEPL_LANGUAGES = frozenset({"en", "hi", "ta", "te", "ml", "mr", "gu", "bn", "pa"})
+_LAST_PROVIDER: ContextVar[str | None] = ContextVar("translation_provider", default=None)
 
 
 class Translator:
-    """Handles text translation: Google Translate first, MyMemory fallback.
+    """Try DeepL, Google Translate, then MyMemory."""
 
-    Google produces higher quality translations (preserves KYC, NEFT, etc.).
-    MyMemory is used when Google is temporarily blocked.
-    """
-
-    def __init__(self):
-        _USED_FALLBACK.clear()
+    @staticmethod
+    def last_provider() -> str | None:
+        return _LAST_PROVIDER.get()
 
     @staticmethod
     def used_fallback() -> bool:
-        return _USED_FALLBACK.get("last", False)
+        return _LAST_PROVIDER.get() in {"MyMemory", "unavailable"}
+
+    def _translate_deepl(self, text: str, source: str, target: str, key: str) -> str:
+        host = "api-free.deepl.com" if key.endswith(":fx") else "api.deepl.com"
+        payload = {
+            "text": [text],
+            "source_lang": source.upper(),
+            "target_lang": "EN-GB" if target == "en" else target.upper(),
+            "model_type": "prefer_quality_optimized",
+        }
+        request = Request(
+            f"https://{host}/v2/translate",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Authorization": f"DeepL-Auth-Key {key}",
+                "Content-Type": "application/json",
+            },
+        )
+        with urlopen(request, timeout=5) as response:
+            result = json.load(response)["translations"][0]["text"]
+        if not isinstance(result, str) or not result.strip():
+            raise ValueError("DeepL returned an empty translation")
+        return result
 
     def _translate_chunk_google(self, text: str, source: str, target: str) -> str:
         """Translate text with chunking for large payloads (>1500 chars)."""
@@ -58,51 +83,44 @@ class Translator:
         return "\n".join(translated_parts)
 
     def translate_to_english(self, text: str, src_lang: str) -> str:
-        if src_lang == "en":
-            return text
-        if not text.strip():
-            return ""
-
-        try:
-            result = self._translate_chunk_google(text, source=src_lang, target="en")
-            _USED_FALLBACK["last"] = False
-            logger.info("Google -> en (%d chars): '%s...'", len(text), result[:60])
-            return result
-        except Exception as e:
-            logger.warning("Google blocked (%s); trying MyMemory...", e)
-
-        mapped = MYMEMORY_LANG_MAP.get(src_lang, src_lang)
-        try:
-            result = MyMemoryTranslator(source=mapped, target="en-GB").translate(text[:1000])
-            _USED_FALLBACK["last"] = True
-            logger.info("MyMemory -> en: '%s'", result[:60])
-            return result
-        except Exception as e2:
-            logger.warning("MyMemory also failed (%s); returning original.", e2)
-            _USED_FALLBACK["last"] = True
-            return text
+        return self._translate(text, src_lang, "en")
 
     def translate_from_english(self, text: str, target_lang: str) -> str:
-        if target_lang == "en":
+        return self._translate(text, "en", target_lang)
+
+    def _translate(self, text: str, source: str, target: str) -> str:
+        _LAST_PROVIDER.set(None)
+        if source == target:
             return text
         if not text.strip():
             return ""
 
-        try:
-            result = self._translate_chunk_google(text, source="en", target=target_lang)
-            _USED_FALLBACK["last"] = False
-            logger.info("Google -> '%s' (%d chars): '%s...'", target_lang, len(text), result[:60])
-            return result
-        except Exception as e:
-            logger.warning("Google blocked (%s); trying MyMemory...", e)
+        key = Config.DEEPL_API_KEY.strip()
+        if key and {source, target} <= DEEPL_LANGUAGES:
+            try:
+                result = self._translate_deepl(text, source, target, key)
+                _LAST_PROVIDER.set("DeepL")
+                return result
+            except Exception as exc:
+                logger.warning("DeepL failed (%s). Trying Google.", type(exc).__name__)
 
-        mapped = MYMEMORY_LANG_MAP.get(target_lang, target_lang)
         try:
-            result = MyMemoryTranslator(source="en-GB", target=mapped).translate(text[:1000])
-            _USED_FALLBACK["last"] = True
-            logger.info("MyMemory -> '%s': '%s'", target_lang, result[:60])
+            result = self._translate_chunk_google(text, source, target)
+            _LAST_PROVIDER.set("Google")
             return result
-        except Exception as e2:
-            logger.warning("MyMemory also failed (%s); returning original.", e2)
-            _USED_FALLBACK["last"] = True
+        except Exception as exc:
+            logger.warning("Google failed (%s). Trying MyMemory.", type(exc).__name__)
+
+        try:
+            result = MyMemoryTranslator(
+                source=MYMEMORY_LANG_MAP.get(source, "en-GB" if source == "en" else source),
+                target=MYMEMORY_LANG_MAP.get(target, "en-GB" if target == "en" else target),
+            ).translate(text[:1000])
+            if not result or not result.strip():
+                raise ValueError("MyMemory returned an empty translation")
+            _LAST_PROVIDER.set("MyMemory")
+            return result
+        except Exception as exc:
+            logger.warning("MyMemory failed (%s). Returning original text.", type(exc).__name__)
+            _LAST_PROVIDER.set("unavailable")
             return text

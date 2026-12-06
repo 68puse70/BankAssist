@@ -171,7 +171,7 @@ class IngestionPipeline:
     # -----------------------------------------------------------------------
     # Full Pipeline Run
     # -----------------------------------------------------------------------
-    async def run_full(self) -> IngestionStats:
+    async def run_full(self, category: str | None = None) -> IngestionStats:
         """
         Execute a full ingestion cycle.
 
@@ -187,13 +187,13 @@ class IngestionPipeline:
         try:
             with log_latency(logger, "ingestion_full_run", run_id=stats.run_id):
                 if self._settings.http_enabled:
-                    await self._run_url_source(stats)
+                    await self._run_url_source(stats, category)
                 else:
                     logger.info(
                         "url_source_disabled",
                         reason="http.enabled=false in config — using Google Drive only",
                     )
-                await self._run_drive_source(stats)
+                await self._run_drive_source(stats, category)
         except Exception as exc:  # noqa: BLE001
             logger.error(
                 "ingestion_run_error",
@@ -223,10 +223,10 @@ class IngestionPipeline:
     # -----------------------------------------------------------------------
     # URL Source
     # -----------------------------------------------------------------------
-    async def _run_url_source(self, stats: IngestionStats) -> None:
+    async def _run_url_source(self, stats: IngestionStats, category: str | None) -> None:
         """Process all documents from links.json."""
         async with URLIngestor(self._settings, self._registry) as url_ingestor:
-            records = await url_ingestor.discover_documents()
+            records = await url_ingestor.discover_documents(category=category)
             stats.documents_discovered += len(records)
 
             # Download concurrently
@@ -238,7 +238,7 @@ class IngestionPipeline:
     # -----------------------------------------------------------------------
     # Google Drive Source
     # -----------------------------------------------------------------------
-    async def _run_drive_source(self, stats: IngestionStats) -> None:
+    async def _run_drive_source(self, stats: IngestionStats, category: str | None) -> None:
         """Process documents from Google Drive folder."""
         if not self._settings.google_drive_enabled:
             logger.debug("drive_source_disabled")
@@ -248,14 +248,12 @@ class IngestionPipeline:
         try:
             await drive_ingestor.initialize()
             new_records, updated_records, deleted_records = (
-                await drive_ingestor.detect_changes()
+                await drive_ingestor.detect_changes(category=category)
             )
 
             stats.documents_discovered += (
                 len(new_records) + len(updated_records)
             )
-            stats.documents_new += len(new_records)
-            stats.documents_updated += len(updated_records)
             stats.documents_deleted += len(deleted_records)
 
             # Download new and updated
@@ -301,6 +299,9 @@ class IngestionPipeline:
                 # Unchanged or failed download
                 if record.status == DocumentStatus.INDEXED:
                     stats.documents_skipped += 1
+                elif record.status == DocumentStatus.FAILED:
+                    stats.documents_failed += 1
+                    stats.errors.append(f"Download failed [{record.title}]: {record.error_message}")
                 continue
 
             try:
@@ -314,16 +315,17 @@ class IngestionPipeline:
                         record, content
                     )
 
+                previously_indexed = record.last_indexed_at is not None
                 record.mark_indexed(chunk_count, page_count)
                 self._registry.upsert(record)
 
                 stats.chunks_created += chunk_count
                 stats.total_pages_parsed += page_count
 
-                if record.version == 1:
-                    stats.documents_new += 1
-                else:
+                if previously_indexed:
                     stats.documents_updated += 1
+                else:
+                    stats.documents_new += 1
 
                 self._checkpoint.mark_processed(record.doc_id)
                 self._checkpoint.save(str(self._settings.checkpoint_file))

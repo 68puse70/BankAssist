@@ -90,6 +90,14 @@ streamlit run frontend/app.py
 
 Open the URL shown in the terminal (default `http://localhost:8501`).
 
+### 6. Index your banking documents
+
+The RBI corpus and generated indexes are stored locally. On a fresh checkout,
+upload your own PDFs through the Documents page to enable document-grounded
+answers. For URL-based ingestion, create the local `bank_data/links.json`
+with a `documents` array. Each entry can specify `url`, `title`, and
+`category`. Run reindexing from the app after adding the links.
+
 ## Usage
 
 1. Select your language in the sidebar.

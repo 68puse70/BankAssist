@@ -112,7 +112,7 @@ class URLIngestor:
     # Discovery — which documents need downloading
     # -----------------------------------------------------------------------
     async def discover_documents(
-        self,
+        self, category: str | None = None,
     ) -> list[DocumentRecord]:
         """
         Load links.json and resolve which documents need (re-)indexing.
@@ -126,20 +126,23 @@ class URLIngestor:
         for link in links:
             url: str = link.get("url", "").strip()
             title: str = link.get("title", "Unknown").strip()
-            category: str = link.get("category", "uncategorized")
+            link_category: str = link.get("category", "uncategorized")
 
             if not url:
                 logger.warning("skipping_empty_url", title=title)
                 continue
 
             existing = self._registry.get_by_url(url)
+            record_category = existing.category if existing else link_category
+            if category is not None and category != record_category:
+                continue
             if existing is None:
                 # Brand new document
                 record = DocumentRecord(
                     title=title,
                     source=DocumentSource.URL,
                     source_url=url,
-                    category=category,
+                    category=record_category,
                     status=DocumentStatus.PENDING,
                 )
                 self._registry.upsert(record)

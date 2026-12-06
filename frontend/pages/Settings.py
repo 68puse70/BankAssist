@@ -220,7 +220,7 @@ def _render_about():
 
         Built with:
         - 🎤 **Speech-to-Text**: Whisper / Faster-Whisper
-        - 🌐 **Translation**: Google Translate + MyMemory fallback
+        - 🌐 **Translation**: DeepL when configured, then Google Translate and MyMemory
         - 🔍 **RAG**: ChromaDB + BGE-M3 Embeddings + Hybrid Retrieval
         - 🧠 **LLM**: Qwen3-4B (local) or OpenRouter (remote)
         - 🔊 **Text-to-Speech**: Coqui TTS / OpenTTS

@@ -146,10 +146,10 @@ def drain_result_queue(src_lang="hi"):
                             seg["text"] = item["text"]
                             try:
                                 eng = get_translator().translate_to_english(item["text"], src_lang)
-                                seg["translation_fallback"] = get_translator().used_fallback()
+                                seg["translation_provider"] = get_translator().last_provider()
                             except Exception:
                                 eng = item["text"]
-                                seg["translation_fallback"] = True
+                                seg["translation_provider"] = "unavailable"
                             seg["english_text"] = eng
                             seg["edited_text"] = eng
                             break
@@ -430,13 +430,20 @@ elif input_type == "Live Microphone":
                 text = seg.get("text") or ""
                 eng = seg.get("edited_text") or seg.get("english_text") or ""
                 submitted = seg.get("submitted", False)
+                provider = seg.get(
+                    "translation_provider",
+                    "MyMemory" if seg.get("translation_fallback") else None,
+                )
+                translation_status = (
+                    "⚠️ Translation unavailable" if provider == "unavailable"
+                    else f"Translation via {provider}" if provider
+                    else ""
+                )
 
                 if submitted:
                     st.markdown(f"🎤 **Original:** {text}" if text else "🎤 *waiting for transcription...*")
                     st.markdown(f"🔠 **English:** {eng}" if eng else "")
-                    fb = seg.get("translation_fallback", False)
-                    label = "⚠️ via MyMemory" if fb else "✅ via Google"
-                    st.markdown(f"{label} — ✅ Submitted")
+                    st.markdown(" — ".join(filter(None, (translation_status, "✅ Submitted"))))
                 else:
                     if not text:
                         col_spinner, col_discard = st.columns([3, 1])
@@ -456,11 +463,8 @@ elif input_type == "Live Microphone":
                             label_visibility="collapsed",
                         )
                         seg["edited_text"] = edited
-                        fb = seg.get("translation_fallback", False)
-                        if fb:
-                            st.caption("⚠️ Translation via MyMemory (Google was unavailable)")
-                        else:
-                            st.caption("✅ Translation via Google")
+                        if translation_status:
+                            st.caption(translation_status)
                         col_btn1, col_btn2, col_btn3 = st.columns([1, 1, 1])
                         with col_btn1:
                             if st.button("📨 Send", key=f"seg_{seg['segment_id']}_send", use_container_width=True):

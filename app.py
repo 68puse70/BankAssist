@@ -523,8 +523,6 @@ def main():
                     # having to click anything.
                     time.sleep(2)
                     st.rerun()
-=======
->>>>>>> 71be130d9d38a40a284fea945bf22cc6dff3507c
 
         if query_submitted:
             with st.chat_message("user"):
